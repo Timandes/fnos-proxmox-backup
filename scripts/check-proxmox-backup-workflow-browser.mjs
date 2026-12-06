@@ -482,6 +482,7 @@ if(args[0]==='backup'){
   assert.equal(restore.response.status(),200);
   assert.equal(restore.result.run.state,'succeeded');
   await page.getByRole('heading',{name:'恢复完成',exact:true}).waitFor();
+  await page.locator('.panel').getByText('已恢复到 合成恢复共享 / verified-copy，原有目录未更改。',{exact:true}).waitFor();
   const restored=join(targetRoot,'verified-copy');
   assert.deepEqual((await readdir(restored)).sort(),['a.txt','b.bin']);
   async function checkHashes() {

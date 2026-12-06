@@ -54,3 +54,12 @@ test('new task starts with source selection only and restore offers every archiv
     assert(!restore.includes('<option value="first.pxar" selected'));
   }finally{await vite.close();}
 });
+test('restore run details identify the actual archive, snapshot and new relative destination',async()=>{
+  const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+  try{
+    const subject=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');
+    assert.equal(typeof subject.RunDetail,'function');
+    const html=renderToStaticMarkup(React.createElement(subject.RunDetail,{run:{kind:'restore',trigger:'manual',state:'succeeded',snapshot:'host/one/2026-12-06T00:00:00Z',archive:'data.pxar',shareId:'destination',destination:'Projects-restored'},shares:[{id:'destination',label:'Restore'}]}));
+    for(const value of ['host/one/2026-12-06T00:00:00Z','data.pxar','Restore','Projects-restored'])assert(html.includes(value));
+  }finally{await vite.close();}
+});
