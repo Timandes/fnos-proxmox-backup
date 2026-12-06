@@ -1,5 +1,7 @@
 # Proxmox Backup：v0.1 规格
 
+当前整体候选为 0.2.0：源码、Linux、浏览器、官方 FPK 与实际解包验收通过；生产安全凭据/权限适配尚缺，安装包定时保持不可用。详见 [首版整体验收与阻塞](first-version-integrated-acceptance.md)。
+
 状态：0.1.5 已修复正式网关 umask 导致的临时目录权限问题，并在 示例 NAS 的飞牛 HTTPS 桌面通过现有 API Token 验证 CLI 4.0.11 对 示例 PBS `example` 根命名空间的只读连接，HTTP 200 / connected；Socket 保持 0600。连接测试还支持用户密码认证，其完整验收另行执行。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
 
 手动任务阶段：0.1.9 已在获授权的独立测试命名空间完成两合成文件的真实备份、任务快照及桌面新目录恢复；两文件 SHA-256 一致，已有目标 409 且未变，Socket 0600 和网关 umask 0177 保持。完整范围与限制见 [验收记录](manual-workflow-acceptance.md)。

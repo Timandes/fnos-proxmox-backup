@@ -19,11 +19,15 @@
 
 ## Tasks
 
-- [ ] TDD independent run-history/error classifier, timezone calculator and credential-vault modules.
-- [ ] TDD workflow integration: history, manual-success prerequisite, configuration-bound schedule setup, tick/disable/restart/stop and reauthorization.
-- [ ] Administrator gateway endpoints and user entry: schedule status, explicit setup/disable, timezone/next-run, durable history and stable failure guidance.
-- [ ] Integrated synthetic tests: manual and simulated-time schedule backup → snapshots → restore → per-file SHA-256; scope/key/ACL failures, missed/busy/restart/upgrade, browser storage and credential non-disclosure.
-- [ ] Linux Node22 CI, actual official fnpack build once for final candidate, archive readback and extracted backend/browser acceptance; download final FPK and SHA-256.
-- [ ] Independent review, local full suite/build, normal commit/push; verify remote SHA and that SHA's CI. Report isolated Linux, browser/simulated service and unverified real fnOS/PBS separately.
+- [x] TDD independent run-history/error classifier, timezone calculator and credential-vault modules.
+- [x] TDD workflow integration: history, manual-success prerequisite, configuration-bound schedule setup, tick/disable/restart/stop and reauthorization.
+- [x] Administrator gateway endpoints and user entry: schedule status, explicit setup/disable, timezone/next-run, durable history and stable failure guidance.
+- [x] Integrated synthetic tests: manual and simulated-time schedule backup → snapshots → restore → per-file SHA-256; scope/key/ACL failures, missed/busy/restart/upgrade, browser storage and credential non-disclosure.
+- [x] Linux Node22 CI, actual official fnpack build once for final candidate, archive readback and extracted backend/browser acceptance; download final FPK and SHA-256.
+- [x] Independent review, local full suite/build, normal commit/push; verify remote SHA and that SHA's CI. Report isolated Linux, browser/simulated service and unverified real fnOS/PBS separately.
 
 The three independent modules are delegated to separate agents with file ownership; gateway/workflow/UI/packaging integration remains on the primary agent.
+
+## Delivery evidence
+
+Source and actual extracted FPK acceptance passed in [CI run 47640936274](https://github.com/Timandes/fnos-proxmox-backup/actions/runs/47640936274), build commit d26c2ae0460d01907864475ac1a4aeac3577f972. Source Linux: 145 passed/1 skipped/0 failed; extracted backend: 122 passed/1 skipped/0 failed; both full browser flows passed. See `../../first-version-integrated-acceptance.md` for package SHA-256, limits and the explicit production key/scope/current-role integration blocker. The framework and isolated acceptance are delivered; real scheduling remains unavailable.
