@@ -71,3 +71,23 @@ npm start
 0.1.8 修复 CLI 恢复继承 Socket umask 的问题。随包的非特权启动器只在 CLI 子进程设置 `0077` 后 `execv` 固定依赖路径，保留 PID 和 FD 3；网关仍为 `0177`、Socket 仍为 `0600`。CLI 自建的嵌套目录可安全使用 `0700`，新文件保持仅所有者可读写。Unix 源码测试需要 C 编译器来构建启动器。
 
 0.1.9 修复真实 CLI 恢复时额外读取受保护祖先目录的问题：恢复子进程以服务端新建的私有暂存目录为工作目录，仅接收固定相对目标 `payload`；监测和原子发布仍使用规范绝对路径。不放宽祖先或共享权限。回归覆盖祖先 `0111`、网关 `0177` 下的恢复与 SHA-256 校验。
+
+### 已保存任务编辑（0.1.10 开发版）
+
+选择已保存任务后点「编辑任务」，可修改来源和非秘密连接配置，取消则丢弃未保存内容。保存不会执行备份，手动运行时仍需重新输入凭据。任务 ID 和备份组保持；只改名称保留最近结果，修改来源或连接后显示「尚未运行」，清除旧结果和页面快照选择。授权已撤销或路径越界的修改会被拒绝，运行时再次验证共享和文件边界。旧 0.1.9 任务可直接加载，无需迁移。
+
+推送到开发分支会触发 Linux / Node 22 CI：构建、完整回归和真实构建页面的合成 HTTPS 浏览器闭环。只使用临时共享、合成 CLI 和合成凭据，不配置部署、NAS/PBS 或签名密钥，不安装 FPK。
+
+本机可以复现配置页面验收：
+
+```sh
+npm ci
+npm run build
+npm test
+npm ci --prefix scripts/browser-tools
+scripts/browser-tools/node_modules/.bin/playwright install chromium
+PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
+  node scripts/check-proxmox-backup-workflow-browser.mjs "$PWD" --configuration-only
+```
+
+Linux 上去掉 `--configuration-only`，同一浏览器脚本还会运行编辑后的来源和命名空间备份、快照、新目录恢复、已有目标拒绝和两文件 SHA-256 校验。测试工具独立锁定，不进入运行时 FPK。

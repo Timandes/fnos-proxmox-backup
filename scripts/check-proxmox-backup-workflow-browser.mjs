@@ -11,11 +11,13 @@ import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [stagedServer] = process.argv.slice(2);
+const [stagedServer, mode] = process.argv.slice(2);
+const configurationOnly=mode==='--configuration-only';
+assert(mode===undefined||configurationOnly,'Unknown browser acceptance mode.');
 assert(stagedServer, 'Pass the extracted app/server directory.');
-assert.equal(process.platform, 'linux', 'This acceptance needs Linux descriptor-anchored file operations.');
+assert(configurationOnly||process.platform==='linux','Full file acceptance needs Linux; use --configuration-only to check task forms on another platform.');
 const extracted = resolve(stagedServer);
-await access(join(extracted, 'bin', 'pb-publish'), constants.X_OK).catch(() => {
+if(!configurationOnly)await access(join(extracted, 'bin', 'pb-publish'), constants.X_OK).catch(() => {
   throw new Error('The extracted server/bin/pb-publish helper must exist and be executable.');
 });
 const {chromium} = createRequire(import.meta.url)(process.env.PB_PLAYWRIGHT_MODULE || 'playwright');
@@ -45,6 +47,8 @@ try {
   await chmod(protectedParent,0o111);
   const files = {'a.txt':Buffer.from('Synthetic browser backup\n'), 'b.bin':Buffer.from([0, 1, 2, 17, 128, 254, 255])};
   for (const [name, contents] of Object.entries(files)) await writeFile(join(sourceRoot, 'source', name), contents);
+  await mkdir(join(sourceRoot,'edited-source'));
+  for(const [name,contents] of Object.entries(files))await writeFile(join(sourceRoot,'edited-source',name),contents);
   const expectedHashes = Object.fromEntries(Object.entries(files).map(([name, contents]) => [name, hash(contents)]));
   const fingerprint = 'AB:'.repeat(31) + 'CD';
   const cliPath = join(scratch, 'synthetic-cli.mjs');
@@ -76,11 +80,11 @@ audit({kind:args[0],action:args[1],argv:args,credentialFD:3,authorized});
 if(!authorized){console.error(credential+' '+expected+' synthetic private CLI diagnostic');console.log(credential);process.exit(7);}
 const flag=name=>{assert(args.includes(name));return args[args.indexOf(name)+1];};
 assert.equal(flag('--repository'),'tester@pbs!gui@backup.invalid:8007:synthetic');
-assert.equal(flag('--ns'),'browser/fixture');
+assert.equal(flag('--ns'),'browser/edited');
 const snapshotFile=join(store,'snapshot.json');
 const getRow=()=>JSON.parse(readFileSync(snapshotFile,'utf8'));
 const snapshot=row=>'host/'+row['backup-id']+'/'+new Date(row['backup-time']*1000).toISOString().replace('.000Z','Z');
-const common=['--repository','tester@pbs!gui@backup.invalid:8007:synthetic','--ns','browser/fixture'];
+const common=['--repository','tester@pbs!gui@backup.invalid:8007:synthetic','--ns','browser/edited'];
 if(args[0]==='backup'){
  const id=flag('--backup-id'),time=Number(flag('--backup-time'));
  assert.match(id,/^gui-[a-f0-9-]{36}$/);assert(Number.isSafeInteger(time)&&time>0);
@@ -190,6 +194,21 @@ if(args[0]==='backup'){
     assert.equal(externalRequests,0,'Only local fixture requests are allowed.');
   }
 
+  async function operate(kind,button,credential=secret) {
+    expectedCredential=credential;
+    const field=page.getByLabel(labels[kind],{exact:true});
+    await field.fill(credential);
+    const [response]=await Promise.all([
+      page.waitForResponse(response=>new URL(response.url()).pathname===base+'api/tasks/'+task.id+'/'+kind&&response.request().method()==='POST'),
+      page.getByRole('button',{name:button,exact:true}).click(),
+    ]);
+    assert.equal(await field.inputValue(),'');
+    assert.deepEqual(operationChecks.at(-1),{kind,cleared:true,credentialMatches:true,credentialInUrl:false});
+    const result=await response.json();
+    assert(!JSON.stringify(result).includes(secret)&&!JSON.stringify(result).includes(wrongSecret),'Operation response exposed synthetic credentials.');
+    return {response,result};
+  }
+
   // Match the real gateway after browser-owned temporary directories exist.
   process.umask(0o177);
   await page.goto(httpOrigin+base);
@@ -224,20 +243,84 @@ if(args[0]==='backup'){
   await page.getByText('任务已保存，尚未执行备份。',{exact:true}).waitFor();
   assert.equal(await page.getByLabel('恢复目标共享',{exact:true}).locator('option[value="synthetic-source"]').count(),0);
 
-  async function operate(kind,button,credential=secret) {
-    expectedCredential=credential;
-    const field=page.getByLabel(labels[kind],{exact:true});
-    await field.fill(credential);
+  // Reopen persisted configuration through the same built UI that users open.
+  await page.reload();
+  await page.getByLabel('当前任务',{exact:true}).selectOption(task.id);
+  await page.getByRole('button',{name:'编辑任务',exact:true}).click();
+  const editor=page.getByRole('form',{name:'编辑备份任务',exact:true});
+  assert.equal(await editor.locator('input[type=password]').count(),0);
+  assert.equal(await page.getByLabel('编辑任务名称',{exact:true}).inputValue(),task.name);
+  await page.getByLabel('编辑来源相对路径',{exact:true}).fill('../outside');
+  const [invalidEdit]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id&&r.request().method()==='POST'),
+    page.getByRole('button',{name:'保存修改',exact:true}).click(),
+  ]);
+  assert.equal(invalidEdit.status(),400);
+  await page.getByText('请填写共享内的有效相对路径。',{exact:true}).waitFor();
+  assert.equal(JSON.parse(await readFile(join(stateDir,'tasks.json'),'utf8'))[0].source,'source');
+  await page.getByRole('button',{name:'取消编辑',exact:true}).click();
+  await page.getByRole('button',{name:'编辑任务',exact:true}).click();
+  assert.equal(await page.getByLabel('编辑来源相对路径',{exact:true}).inputValue(),'source');
+  await page.getByLabel('编辑任务名称',{exact:true}).fill('已编辑合成任务');
+  await page.getByLabel('编辑来源相对路径',{exact:true}).fill('edited-source');
+  await page.getByLabel('编辑任务 Namespace',{exact:true}).fill('browser/edited');
+  const [edited]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id&&r.request().method()==='POST'),
+    page.getByRole('button',{name:'保存修改',exact:true}).click(),
+  ]);
+  assert.equal(edited.status(),200);
+  const editedTask=(await edited.json()).task;
+  assert.equal(editedTask.id,task.id);assert.equal(editedTask.backupId,task.backupId);
+  assert.equal(editedTask.state,'idle');assert.equal(editedTask.source,'edited-source');
+  assert.equal(editedTask.connection.namespace,'browser/edited');
+  await page.getByText('任务修改已保存，运行时将重新检查授权。',{exact:true}).waitFor();
+  await page.reload();
+  await page.getByLabel('当前任务',{exact:true}).selectOption(task.id);
+  assert.equal(await page.getByLabel('备份凭据（Token 密钥）',{exact:true}).inputValue(),'');
+  await noLeaks();
+
+  // A second user tab must not leave stale snapshot choices or drafts behind
+  // when the first tab explicitly refreshes the saved task configuration.
+  const fixtureRow={'backup-type':'host','backup-id':task.backupId,'backup-time':1700000000};
+  await writeFile(join(store,'snapshot.json'),JSON.stringify(fixtureRow));
+  const beforeRemoteEdit=await operate('snapshots','读取任务快照');
+  assert.equal(beforeRemoteEdit.response.status(),200);
+  await page.getByLabel('任务快照',{exact:true}).selectOption(beforeRemoteEdit.result.snapshots[0].snapshot);
+  await page.getByLabel('快照归档',{exact:true}).selectOption('data.pxar');
+  await page.getByRole('button',{name:'编辑任务',exact:true}).click();
+  await page.getByLabel('编辑任务名称',{exact:true}).fill('Unsaved first-tab draft');
+  const otherPage=await context.newPage();
+  await otherPage.goto(httpsOrigin+base);
+  await otherPage.getByLabel('当前任务',{exact:true}).selectOption(task.id);
+  async function changeOtherNamespace(namespace){
+    await otherPage.getByRole('button',{name:'编辑任务',exact:true}).click();
+    await otherPage.getByLabel('编辑任务 Namespace',{exact:true}).fill(namespace);
     const [response]=await Promise.all([
-      page.waitForResponse(response=>new URL(response.url()).pathname===base+'api/tasks/'+task.id+'/'+kind&&response.request().method()==='POST'),
-      page.getByRole('button',{name:button,exact:true}).click(),
+      otherPage.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id&&r.request().method()==='POST'),
+      otherPage.getByRole('button',{name:'保存修改',exact:true}).click(),
     ]);
-    assert.equal(await field.inputValue(),'');
-    assert.deepEqual(operationChecks.at(-1),{kind,cleared:true,credentialMatches:true,credentialInUrl:false});
-    const result=await response.json();
-    assert(!JSON.stringify(result).includes(secret)&&!JSON.stringify(result).includes(wrongSecret),'Operation response exposed synthetic credentials.');
-    return {response,result};
+    assert.equal(response.status(),200);
+    await otherPage.getByText('任务修改已保存，运行时将重新检查授权。',{exact:true}).waitFor();
   }
+  await changeOtherNamespace('browser/changed');
+  await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();
+  await page.getByText('已刷新共享授权与任务状态。',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('form',{name:'编辑备份任务',exact:true}).count(),0,'A remotely changed configuration must close an obsolete edit draft.');
+  assert.equal(await page.getByLabel('任务快照',{exact:true}).locator('option').count(),1,'Remote scope changes must discard previously listed snapshots.');
+  assert.equal(await page.getByLabel('快照归档',{exact:true}).locator('option').count(),1);
+  assert(await page.getByRole('button',{name:'恢复到新目录',exact:true}).isDisabled());
+  await changeOtherNamespace('browser/edited');
+  await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();
+  await page.getByText('已刷新共享授权与任务状态。',{exact:true}).waitFor();
+  await otherPage.close();
+  await noLeaks();
+
+  if(configurationOnly){
+    const persisted=await readFile(join(stateDir,'tasks.json'),'utf8');
+    assert(!persisted.includes(secret)&&!persisted.includes('"secret"'));
+    console.log('Task configuration browser OK: HTTPS built UI create, reload, invalid edit rejection, cancel, save, stable identity, no credential fields or browser persistence. File operations intentionally not run.');
+  }else{
+  await writeFile(join(sourceRoot,'source','a.txt'),'Original source must not be backed up after editing.\n');
 
   const backup=await operate('backup','立即备份');
   assert.equal(backup.response.status(),200);
@@ -262,7 +345,7 @@ if(args[0]==='backup'){
   async function checkHashes() {
     for (const name of Object.keys(files)) {
       assert.equal(hash(await readFile(join(restored,name))),expectedHashes[name]);
-      assert.equal(hash(await readFile(join(sourceRoot,'source',name))),expectedHashes[name]);
+      assert.equal(hash(await readFile(join(sourceRoot,'edited-source',name))),expectedHashes[name]);
     }
   }
   await checkHashes();
@@ -294,10 +377,11 @@ if(args[0]==='backup'){
   assert(calls.some(call=>call.kind==='backup'&&call.authorized===false));
   assert(calls.filter(call=>call.kind!=='version').every(call=>call.credentialFD===3));
   assert(aclCalls>=6,'File operations must consult the fixture share ACL.');
-  assert.equal(operationChecks.length,5);
+  assert.equal(operationChecks.length,6);
   assert.equal(process.umask(),0o177);
-  console.log('Workflow browser OK: extracted HTTPS UI/gateway/workflow; two synthetic file SHA-256 roundtrip; existing-target rejection; CLI credential failure safely recorded; FD 3 only; empty browser storage; HTTP forms blocked.');
+  console.log('Workflow browser OK: built HTTPS UI/gateway/workflow; saved task create/reload/edit/cancel; edited source and namespace used for backup; two synthetic file SHA-256 roundtrip; existing-target rejection; CLI credential failure safely recorded; FD 3 only; empty browser storage; HTTP forms blocked.');
   console.log('Synthetic restored SHA-256: '+JSON.stringify(expectedHashes));
+  }
 } catch (error) {
   if (page && !page.isClosed()) {
     try {

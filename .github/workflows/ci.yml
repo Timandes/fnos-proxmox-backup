@@ -1,0 +1,39 @@
+name: Isolated checks
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pb-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Linux / Node 22
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            scripts/browser-tools/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Backend, gateway, UI and native helper regressions
+        run: npm test
+      - name: Install locked isolated browser tools
+        run: |
+          npm ci --prefix scripts/browser-tools --ignore-scripts
+          scripts/browser-tools/node_modules/.bin/playwright install --with-deps chromium
+      - name: Built HTTPS UI and synthetic file roundtrip
+        env:
+          PB_PLAYWRIGHT_MODULE: ${{ github.workspace }}/scripts/browser-tools/node_modules/playwright
+        run: node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE"

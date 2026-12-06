@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, readFile, writeFile, rm,access,chmod} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, writeFile, rm,access,chmod,symlink} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -105,6 +105,78 @@ test('two synthetic files complete backup, scoped snapshot and new-directory res
   await assert.rejects(f.workflow.restore(1000,task.id,{secret,snapshot:snapshots[0].snapshot,archive:'data.pxar',shareId:'share-test',destination:'restored'}),{code:'target_exists'});
 });
 
+test('existing saved tasks can be edited and reloaded without changing identity or persisting credentials',async(t)=>{
+  const f=await fixture(t);
+  const original=await f.workflow.create(1000,{name:'Original',shareId:'share-test',source:'',connection});
+  const legacy=JSON.parse(await readFile(join(f.stateDir,'tasks.json'),'utf8'));
+  legacy[0].state='succeeded';legacy[0].lastRun={id:'old-run',kind:'backup',state:'succeeded',startedAt:'2026-01-01T00:00:00Z'};
+  await writeFile(join(f.stateDir,'tasks.json'),JSON.stringify(legacy));
+  const loaded=createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares,ensureCli:async()=>true});
+  const body={name:'Renamed',shareId:'share-test',source:'',connection};
+  const renamed=await loaded.update(1000,original.id,body);
+  assert.equal(renamed.id,original.id);assert.equal(renamed.backupId,original.backupId);
+  assert.equal(renamed.state,'succeeded');assert.equal(renamed.lastRun.id,'old-run');
+  const changed=await loaded.update(1000,original.id,{...body,source:'new-source',connection:{...connection,namespace:'new/scope'}});
+  assert.equal(changed.state,'idle');assert.equal(changed.lastRun,undefined);
+  assert.equal(changed.source,'new-source');assert.equal(changed.connection.namespace,'new/scope');
+  assert.equal(changed.backupId,original.backupId);
+  const restarted=createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares,ensureCli:async()=>true});
+  assert.deepEqual(await restarted.list(),[changed]);
+  const stored=await readFile(join(f.stateDir,'tasks.json'),'utf8');
+  assert(!stored.includes(secret));assert(!stored.includes('"secret"'));
+});
+
+test('invalid, unauthorized and secret-bearing edits leave saved task unchanged',async(t)=>{
+  const f=await fixture(t);
+  const body={name:'Original',shareId:'share-test',source:'',connection};
+  const original=await f.workflow.create(1000,body);
+  for(const fields of [{id:'injected'},{backupId:'other'},{state:'succeeded'},{lastRun:{}},{secret},{connection:{...connection,secret}},{name:'\n'},{source:'../escape'},{source:'/etc'},{source:'a\\b'},{connection:{...connection,namespace:'../other'}},{shareId:'ungranted'}]){
+    await assert.rejects(f.workflow.update(1000,original.id,{...body,...fields}));
+    assert.deepEqual(await f.workflow.list(),[original]);
+  }
+  await assert.rejects(f.workflow.update(1000,'00000000-0000-4000-8000-000000000000',body),{code:'task_not_found'});
+  f.revoke();
+  await assert.rejects(f.workflow.update(1000,original.id,{...body,name:'Denied'}),{code:'authorization_required'});
+  assert.deepEqual(await f.workflow.list(),[original]);
+  assert.deepEqual(JSON.parse(await readFile(join(f.stateDir,'tasks.json'),'utf8')),[original]);
+});
+
+test('failed edit persistence leaves both the current task and disk state unchanged',{skip:process.getuid?.()===0},async(t)=>{
+  const f=await fixture(t);
+  const body={name:'Original',shareId:'share-test',source:'',connection};
+  const original=await f.workflow.create(1000,body);
+  await chmod(f.stateDir,0o500);
+  try{
+    await assert.rejects(f.workflow.update(1000,original.id,{...body,name:'Unsaved'}),{code:'storage_unavailable'});
+    assert.deepEqual(await f.workflow.list(),[original]);
+    assert.deepEqual(JSON.parse(await readFile(join(f.stateDir,'tasks.json'),'utf8')),[original]);
+  }finally{await chmod(f.stateDir,0o700);}
+});
+
+test('old and edited tasks run with the saved source and scope and recheck file boundaries',linux,async(t)=>{
+  const f=await fixture(t);
+  await mkdir(join(f.root,'old'));await mkdir(join(f.root,'new'));
+  await writeFile(join(f.root,'old','file.txt'),'old source');
+  await writeFile(join(f.root,'new','file.txt'),'new source');
+  const body={name:'Existing saved task',shareId:'share-test',source:'old',connection};
+  const task=await f.workflow.create(1000,body);
+  const reopen=()=>createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares,ensureCli:async()=>true});
+  const old=reopen();
+  assert.equal((await old.backup(1000,task.id,{secret})).state,'succeeded');
+  assert.equal(await readFile(join(f.store,task.backupId,'files','file.txt'),'utf8'),'old source');
+  await old.update(1000,task.id,{...body,source:'new',connection:{...connection,namespace:'edited/scope'}});
+  const edited=reopen();
+  await assert.rejects(edited.backup(1000,task.id,{secret,namespace:'injected'}),{code:'invalid_task'});
+  assert.equal((await edited.backup(1000,task.id,{secret})).state,'succeeded');
+  assert.equal(await readFile(join(f.store,task.backupId,'files','file.txt'),'utf8'),'new source');
+  const args=JSON.parse(await readFile(join(f.store,'last-argv.json'),'utf8'));
+  assert.equal(args[args.indexOf('--ns')+1],'edited/scope');
+  await symlink(f.dir,join(f.root,'escape'));
+  await edited.update(1000,task.id,{...body,source:'escape'});
+  await assert.rejects(edited.backup(1000,task.id,{secret}),{code:'unsafe_path'});
+  assert.equal((await edited.list())[0].state,'failed');
+});
+
 test('restore succeeds under search-only state ancestors without widening their permissions',linux,async(t)=>{
   const f=await fixture(t);
   await writeFile(join(f.root,'alpha.txt'),'search-only restore\n');
@@ -166,6 +238,7 @@ test('concurrent operations are rejected and an aborted operation is never recor
   const pending=f.workflow.backup(1000,task.id,{secret});
   while((await f.workflow.list())[0].state!=='running')await delay(5);
   await assert.rejects(f.workflow.snapshots(1000,task.id,{secret}),{code:'operation_busy'});
+  await assert.rejects(f.workflow.update(1000,task.id,{name:'Busy edit',shareId:'share-test',source:'',connection}),{code:'operation_busy'});
   await rm(join(f.store,'hold'));await pending;
   const controller=new AbortController();controller.abort();
   await assert.rejects(f.workflow.backup(1000,task.id,{secret},controller.signal),{code:'operation_interrupted'});

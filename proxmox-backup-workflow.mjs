@@ -82,9 +82,9 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
     if(signal.aborted)fail('operation_interrupted',409);
     return shares.authorize(uid,path,access);
   };
-  async function save(){
+  async function save(nextTasks=tasks){
     const path=join(stateDir,'tasks-'+randomUUID()+'.tmp');
-    try{await writeFile(path,JSON.stringify(tasks),{mode:0o600,flag:'wx'});await chmod(path,0o600);await rename(path,stateFile);}
+    try{await writeFile(path,JSON.stringify(nextTasks),{mode:0o600,flag:'wx'});await chmod(path,0o600);await rename(path,stateFile);}
     catch{await rm(path,{force:true}).catch(()=>{});fail('storage_unavailable',503);}
   }
   async function init(){
@@ -112,6 +112,12 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
   }
   const publicCopy=value=>JSON.parse(JSON.stringify(value));
   const find=id=>{const task=tasks.find(task=>task.id===id);if(!task)fail('task_not_found',404);return task;};
+  async function configuration(uid,body){
+    if(!inputKeys(body,['name','shareId','source','connection'])||typeof body.name!=='string'||!body.name.trim()||body.name.length>60||/[\x00-\x1f\x7f]/.test(body.name)||typeof body.shareId!=='string')fail('invalid_task');
+    const connection=connectionMetadata(body.connection),source=assertRelative(body.source,{allowEmpty:true});
+    await shares.resolve(uid,body.shareId,'read');
+    return {name:body.name.trim(),shareId:body.shareId,source,connection};
+  }
   const settings=(task,body)=>{
     if(typeof body.secret!=='string'||!parseConnection({...task.connection,secret:body.secret}))fail('invalid_connection');
     return parseConnection({...task.connection,secret:body.secret});
@@ -157,12 +163,18 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
   return {
     async list(){await init();return publicCopy(tasks);},
     async create(uid,body){return exclusive(async()=>{
-      if(!inputKeys(body,['name','shareId','source','connection'])||typeof body.name!=='string'||!body.name.trim()||body.name.length>60||/[\x00-\x1f\x7f]/.test(body.name)||typeof body.shareId!=='string')fail('invalid_task');
-      const connection=connectionMetadata(body.connection),source=assertRelative(body.source,{allowEmpty:true});
-      await shares.resolve(uid,body.shareId,'read');
+      const config=await configuration(uid,body);
       if(tasks.length>=1000)fail('size_limit',413);
-      const id=randomUUID(),task={id,name:body.name.trim(),shareId:body.shareId,source,connection,archive:'data.pxar',backupId:'gui-'+id,state:'idle'};
-      tasks.push(task);await save();return publicCopy(task);
+      const id=randomUUID(),task={id,...config,archive:'data.pxar',backupId:'gui-'+id,state:'idle'};
+      const nextTasks=[...tasks,task];await save(nextTasks);tasks=nextTasks;return publicCopy(task);
+    });},
+    async update(uid,id,body){return exclusive(async()=>{
+      const previous=find(id),config=await configuration(uid,body);
+      const changed=previous.shareId!==config.shareId||previous.source!==config.source||JSON.stringify(previous.connection)!==JSON.stringify(config.connection);
+      const task={...previous,...config};
+      if(changed){task.state='idle';delete task.lastRun;}
+      const nextTasks=tasks.map(item=>item.id===id?task:item);
+      await save(nextTasks);tasks=nextTasks;return publicCopy(task);
     });},
     async backup(uid,id,body,signal){
       if(!inputKeys(body,['secret']))fail('invalid_task');

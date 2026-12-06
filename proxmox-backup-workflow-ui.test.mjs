@@ -105,3 +105,17 @@ test('task summary uses actual run state and stable detail while hiding arbitrar
     await vite.close();
   }
 });
+
+test('task editor loads saved non-secret configuration and requires an available source share',async()=>{
+  const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+  try{
+    const {TaskEditor}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
+    assert.equal(typeof TaskEditor,'function');
+    const task={id:'saved-task',name:'Saved name',shareId:'old-share',source:'old/folder',connection:{host:'backup.example.com',port:8007,datastore:'example',namespace:'nested',authMethod:'password',username:'operator@pbs',fingerprint:''}};
+    const html=renderToStaticMarkup(React.createElement(TaskEditor,{task,shares:[{id:'old-share',label:'Available share',readable:true}]}));
+    for(const value of ['Saved name','old/folder','backup.example.com','operator@pbs','编辑备份任务','保存修改','取消编辑'])assert(html.includes(value));
+    assert(!html.includes('type="password"'));assert(!html.includes('name="secret"'));assert(!html.includes('任务令牌标识'));
+    const unavailable=renderToStaticMarkup(React.createElement(TaskEditor,{task,shares:[]}));
+    assert(!unavailable.includes('value="old-share"'));assert.match(unavailable,/选择已授权可读共享/);
+  }finally{await vite.close();}
+});

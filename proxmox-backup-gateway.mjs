@@ -135,6 +135,7 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   app.get(PB_PREFIX+'/api/shares',action(async(_req,uid)=>({body:{shares:(await shares.list(uid)).map(({id,label,readable,writable})=>({id,label,readable,writable}))}})));
   app.get(PB_PREFIX+'/api/tasks',action(async()=>({body:{tasks:await workflow.list()}})));
   app.post(PB_PREFIX+'/api/tasks',...json,action(async(req,uid)=>({status:201,body:{task:await workflow.create(uid,req.body)}})));
+  app.post(PB_PREFIX+'/api/tasks/:id',...json,action(async(req,uid)=>({body:{task:await workflow.update(uid,req.params.id,req.body)}})));
   for (const kind of ['backup','snapshots','restore']) {
     app.post(PB_PREFIX+'/api/tasks/:id/'+kind,...json,action(async(req,uid,signal)=>({body:{[kind==='snapshots'?'snapshots':'run']:await workflow[kind](uid,req.params.id,req.body,signal)}})));
   }

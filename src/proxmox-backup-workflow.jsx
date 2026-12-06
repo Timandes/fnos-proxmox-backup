@@ -25,34 +25,50 @@ function Credential({kind, method}) {
   </label>;
 }
 
-function CreateTask({shares, disabled, onCreate}) {
-  const [authMethod, setAuthMethod] = useState('token');
-  return <details className="pb-task-create" open>
-    <summary>创建备份任务</summary>
-    <p>任务保存来源与连接设置。每次备份、读取快照和恢复都需要重新输入凭据。</p>
-    <form autoComplete="off" method="post" onSubmit={onCreate}>
+function TaskForm({task, shares, disabled, onSubmit, onCancel}) {
+  const connection = task?.connection ?? {};
+  const [authMethod, setAuthMethod] = useState(connection.authMethod ?? 'token');
+  const label = text => (task ? '编辑' : '') + text;
+  const sourceId = shares.some(share => share.id === task?.shareId && share.readable) ? task.shareId : '';
+  return <form aria-label={task ? '编辑备份任务' : '创建备份任务'} autoComplete="off" method="post" onSubmit={onSubmit}>
       <fieldset disabled={disabled} className="pb-workflow-fields">
-        <label>任务名称<input name="name" maxLength="60" required /></label>
-        <label>来源共享<select aria-label="来源共享" name="shareId" defaultValue="" required>
+        <label>{label('任务名称')}<input name="name" defaultValue={task?.name ?? ''} maxLength="60" required /></label>
+        <label>{label('来源共享')}<select aria-label={label('来源共享')} name="shareId" defaultValue={sourceId} required>
           <option value="" disabled>选择已授权可读共享</option>
           {shares.filter(share => share.readable).map(share => <option key={share.id} value={share.id}>{share.label}</option>)}
         </select></label>
-        <label>来源相对路径<input name="source" placeholder="留空＝所选共享根目录" maxLength="1024" /></label>
-        <label>任务主机<input name="host" placeholder="backup.example.com" maxLength="253" required /></label>
-        <label>任务端口<input name="port" type="number" defaultValue="8007" min="1" max="65535" required /></label>
-        <label>任务数据存储<input name="datastore" maxLength="32" required /></label>
-        <label>任务 Namespace<input name="namespace" placeholder="留空使用根位置" maxLength="230" /></label>
-        <label>任务认证类型<select aria-label="任务认证类型" name="authMethod" value={authMethod} onChange={event => setAuthMethod(event.target.value)}>
+        <label>{label('来源相对路径')}<input name="source" defaultValue={task?.source ?? ''} placeholder="留空＝所选共享根目录" maxLength="1024" /></label>
+        <label>{label('任务主机')}<input name="host" defaultValue={connection.host ?? ''} placeholder="backup.example.com" maxLength="253" required /></label>
+        <label>{label('任务端口')}<input name="port" type="number" defaultValue={connection.port ?? 8007} min="1" max="65535" required /></label>
+        <label>{label('任务数据存储')}<input name="datastore" defaultValue={connection.datastore ?? ''} maxLength="32" required /></label>
+        <label>{label('任务 Namespace')}<input name="namespace" defaultValue={connection.namespace ?? ''} placeholder="留空使用根位置" maxLength="230" /></label>
+        <label>{label('任务认证类型')}<select aria-label={label('任务认证类型')} name="authMethod" value={authMethod} onChange={event => setAuthMethod(event.target.value)}>
           <option value="token">API Token</option><option value="password">用户名＋密码</option>
         </select></label>
         {authMethod === 'token'
-          ? <label>任务令牌标识<input key="token" name="tokenId" placeholder="tester@pbs!gui" maxLength="162" required /></label>
-          : <label>任务账户（含 Realm）<input key="password" name="username" placeholder="tester@pbs" maxLength="97" required /></label>}
-        <label>任务证书指纹（SHA-256，可选）<input name="fingerprint" placeholder="仅填写从 PBS 控制台核对的指纹" maxLength="95" /></label>
-        <button type="submit">保存任务</button>
+          ? <label>{label('任务令牌标识')}<input key="token" name="tokenId" defaultValue={connection.tokenId ?? ''} placeholder="tester@pbs!gui" maxLength="162" required /></label>
+          : <label>{label('任务账户（含 Realm）')}<input key="password" name="username" defaultValue={connection.username ?? ''} placeholder="tester@pbs" maxLength="97" required /></label>}
+        <label>{label('任务证书指纹（SHA-256，可选）')}<input name="fingerprint" defaultValue={connection.fingerprint ?? ''} placeholder="仅填写从 PBS 控制台核对的指纹" maxLength="95" /></label>
+        <button type="submit">{task ? '保存修改' : '保存任务'}</button>
+        {task && <button type="button" onClick={onCancel}>取消编辑</button>}
       </fieldset>
-    </form>
+    </form>;
+}
+
+function CreateTask({shares, disabled, onCreate}) {
+  return <details className="pb-task-create" open>
+    <summary>创建备份任务</summary>
+    <p>任务保存来源与连接设置。每次备份、读取快照和恢复都需要重新输入凭据。</p>
+    <TaskForm shares={shares} disabled={disabled} onSubmit={onCreate} />
   </details>;
+}
+
+export function TaskEditor({task, shares, disabled, onSave, onCancel}) {
+  return <div className="pb-task-editor">
+    <h4>编辑备份任务</h4>
+    <p>更改来源或连接后，任务状态重置为尚未运行。这里只保存配置；运行时需重新输入凭据。</p>
+    <TaskForm task={task} shares={shares} disabled={disabled} onSubmit={onSave} onCancel={onCancel} />
+  </div>;
 }
 
 export function ManualWorkflow({secure}) {
@@ -65,11 +81,22 @@ export function ManualWorkflow({secure}) {
   const [snapshots, setSnapshots] = useState(null);
   const [snapshotId, setSnapshotId] = useState('');
   const [archive, setArchive] = useState('');
+  const [editing, setEditing] = useState(false);
   const task = tasks.find(item => item.id === selectedId);
   const disabled = !!busy || loading || tasks.some(item => item.state === 'running');
   const selectedSnapshot = snapshots?.find(item => item.snapshot === snapshotId);
 
   function receiveMetadata(shareResult, taskResult) {
+    const fresh = taskResult.tasks.find(item => item.id === selectedId);
+    if (task && (!fresh || task.name !== fresh.name || task.shareId !== fresh.shareId ||
+        task.source !== fresh.source || JSON.stringify(task.connection) !== JSON.stringify(fresh.connection))) {
+      // Another tab may have saved a different scope. A refresh must not pair
+      // that configuration with old snapshot choices or an obsolete draft.
+      setEditing(false);
+      setSnapshots(null);
+      setSnapshotId('');
+      setArchive('');
+    }
     setShares(shareResult.shares);
     setTasks(taskResult.tasks);
     setSelectedId(previous => taskResult.tasks.some(item => item.id === previous) ? previous : taskResult.tasks[0]?.id ?? '');
@@ -126,11 +153,31 @@ export function ManualWorkflow({secure}) {
   }
 
   function selectTask(id) {
+    setEditing(false);
     setSelectedId(id);
     setSnapshots(null);
     setSnapshotId('');
     setArchive('');
     setStatus('');
+  }
+
+  async function saveEdit(event) {
+    event.preventDefault();
+    if (!task || disabled || !secure) return;
+    const {name, shareId, source, ...connection} = Object.fromEntries(new FormData(event.currentTarget));
+    connection.port = Number(connection.port);
+    setBusy('edit');
+    setStatus('正在保存任务修改…');
+    try {
+      const {task: saved} = await workflowRequest('tasks/' + encodeURIComponent(task.id), {method:'POST', secure, body:{name, shareId, source, connection}});
+      setTasks(previous => previous.map(item => item.id === saved.id ? saved : item));
+      selectTask(saved.id);
+      setStatus('任务修改已保存，运行时将重新检查授权。');
+    } catch (error) {
+      setStatus(workflowMessage(error.code));
+    } finally {
+      setBusy('');
+    }
   }
 
   async function operate(event, kind) {
@@ -198,7 +245,9 @@ export function ManualWorkflow({secure}) {
         <p>来源：{shares.find(share => share.id === task.shareId)?.label ?? '共享授权不可用'} / {task.source || '（根目录）'}</p>
         <p>连接：{task.connection.host}:{task.connection.port} · {task.connection.datastore} · 命名空间：{task.connection.namespace || '根命名空间'}</p>
         <RunSummary task={task} />
-        {secure && <div className="pb-operation-grid">
+        {secure && !editing && <button type="button" disabled={disabled} onClick={() => setEditing(true)}>编辑任务</button>}
+        {secure && editing && <TaskEditor task={task} shares={shares} disabled={disabled} onSave={saveEdit} onCancel={() => {setEditing(false);setStatus('已取消修改。');}} />}
+        {secure && !editing && <div className="pb-operation-grid">
           <form method="post" autoComplete="off" onSubmit={event => operate(event, 'backup')}>
             <fieldset disabled={disabled}>
               <legend>手动备份</legend>

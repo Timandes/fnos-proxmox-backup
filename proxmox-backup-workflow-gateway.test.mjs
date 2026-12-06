@@ -36,3 +36,29 @@ test('workflow API is administrator-only, HTTPS same-origin JSON and hides syste
   assert.equal(rejected.status,403);assert.deepEqual(JSON.parse(rejected.body),{error:'authorization_required'});
   assert(!(await readFile(join(stateDir,'tasks.json'),'utf8')).includes('private-secret'));
 });
+
+test('editing saved tasks requires administrator HTTPS JSON and rejects scope or credential injection',async(t)=>{
+  const {call,stateDir}=await fixture(t);
+  const task={name:'Saved task',shareId:'share-test',source:'folder',connection};
+  const created=await call('/tasks','POST',task,{...admin,...origin});
+  const id=JSON.parse(created.body).task.id,path='/tasks/'+id;
+  assert.equal((await call(path,'POST',task,{})).status,401);
+  assert.equal((await call(path,'POST',task,{...admin,...origin,'x-trim-isadmin':'false'})).status,403);
+  assert.equal((await call(path,'POST',task,admin)).status,403);
+  assert.equal((await call(path,'POST',task,{...admin,...origin,'sec-fetch-site':'cross-site'})).status,403);
+  assert.equal((await call(path,'POST',task,{...admin,...origin,origin:'http://nas.example.com'})).status,403);
+  assert.equal((await call(path,'POST',task,{...admin,...origin,'content-type':'text/plain'})).status,415);
+  const saved=await call(path,'POST',{...task,name:'Edited task'},{...admin,...origin});
+  assert.equal(saved.status,200);assert.equal(JSON.parse(saved.body).task.id,id);
+  for(const patch of [{secret:'synthetic-never-store'},{connection:{...connection,secret:'synthetic-never-store'}},{source:'../escape'},{backupId:'injected'}]){
+    const rejected=await call(path,'POST',{...task,...patch},{...admin,...origin});
+    assert.equal(rejected.status,400);assert(!rejected.body.includes('synthetic-never-store'));
+  }
+  const denied=await call(path,'POST',{...task,shareId:'ungranted'},{...admin,...origin});
+  assert.equal(denied.status,403);assert.deepEqual(JSON.parse(denied.body),{error:'authorization_required'});
+  const missing=await call('/tasks/00000000-0000-4000-8000-000000000000','POST',task,{...admin,...origin});
+  assert.equal(missing.status,404);
+  const rows=JSON.parse((await call('/tasks')).body).tasks;
+  assert.equal(rows.length,1);assert.equal(rows[0].name,'Edited task');
+  assert(!(await readFile(join(stateDir,'tasks.json'),'utf8')).includes('synthetic-never-store'));
+});

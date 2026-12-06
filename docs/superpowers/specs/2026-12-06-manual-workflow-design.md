@@ -19,11 +19,14 @@
 - GET /shares -> {shares:[{id,label,readable,writable}]}；不暴露内部绝对路径。
 - GET /tasks -> {tasks:[task]}。
 - POST /tasks {name,shareId,source,connection} -> 201 {task}。connection 为现有连接表单去掉 secret 的字段。
+- POST /tasks/:id {name,shareId,source,connection} -> {task}。完整非秘密配置更新，要求同样的管理员/HTTPS/JSON 校验与当前共享授权；任务 ID、备份组、状态和运行记录不能由请求覆盖。运行期间拒绝编辑。更改来源或连接清除最近结果并重置 idle，只改名称则保留结果；任务 ID/备份组稳定。
 - POST /tasks/:id/backup {secret} -> {run}。
 - POST /tasks/:id/snapshots {secret} -> {snapshots:[{snapshot,archives:['data.pxar']}]}；只列该任务的备份组，归档由 snapshot files 校验。
 - POST /tasks/:id/restore {secret,snapshot,archive,shareId,destination} -> {run}；archive 仅允许该快照中的 data.pxar。
 
 Task: {id,name,shareId,source,connection,archive,backupId,state,lastRun?}；state 为 idle/running/succeeded/failed/interrupted。Run: {id,kind,state,startedAt,finishedAt?,detail?,snapshot?,archive?,destination?}。任务 ID 与备份组由服务端生成，浏览器不能覆盖。运行状态存于应用数据目录；中断/失败不显示成功，不自动重试。
+
+任务编辑复用原 JSON 结构，0.1.9 旧任务无需迁移。保存只校验相对路径格式和当前来源共享授权，不读取来源内容或联系 PBS；运行时重新检查授权、目录边界、链接和逐文件 ACL。编辑先原子写入成功，再替换内存任务；失败保留原配置。多个编辑标签页采用最后成功保存的完整配置，不提供合并。编辑表单不含凭据，编辑时隐藏运行表单；保存后清除浏览器中的快照选择，避免用旧连接选择恢复。
 
 ## 验证
 

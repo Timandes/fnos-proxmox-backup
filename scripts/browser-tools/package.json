@@ -1,0 +1,9 @@
+{
+  "name": "pb-isolated-browser-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Locked browser tooling for local synthetic acceptance only",
+  "dependencies": {
+    "playwright": "1.65.2"
+  }
+}
