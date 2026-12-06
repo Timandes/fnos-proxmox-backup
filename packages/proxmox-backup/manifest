@@ -1,5 +1,5 @@
 appname=proxmox-backup
-version=0.1.2
+version=0.1.3
 display_name=Proxmox Backup
 desc=Proxmox Backup CLI 诊断与命名空间只读连接测试
 maintainer=Timandes

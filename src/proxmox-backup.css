@@ -5,3 +5,6 @@
 .pb-connection label { display: grid; gap: .4rem; min-width: 0; }
 .pb-connection input { width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem; border: 1px solid #7f8a9e; border-radius: 6px; }
 .pb-connection button { align-self: end; padding: .65rem; }
+
+.pb-https-required { padding: 1rem; border: 1px solid #936b20; border-radius: 8px; }
+.pb-connection a { color: inherit; text-decoration: underline; }
