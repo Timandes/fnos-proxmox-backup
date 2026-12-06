@@ -515,6 +515,7 @@ if(args[0]==='backup'){
   // Explicit opt-in uses a synthetic, independently held key and authoritative
   // fixture verifier. The packaged production server supplies neither adapter.
   await page.getByRole('button',{name:'关闭操作面板',exact:true}).click();
+  await page.getByRole('tab',{name:'任务概览',exact:true}).click();
   await page.getByRole('button',{name:'查看备份计划',exact:true}).click();
   await page.getByLabel('定时时间',{exact:true}).fill('00:01');
   await page.getByLabel('定时时区',{exact:true}).fill('UTC');
@@ -542,6 +543,7 @@ if(args[0]==='backup'){
   for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-scheduled-copy',name))),expectedHashes[name]);
   await page.getByRole('button',{name:'关闭操作面板',exact:true}).click();
   await page.getByRole('button',{name:'备份任务',exact:true}).click();
+  await page.getByRole('tab',{name:'任务概览',exact:true}).click();
   await page.getByRole('button',{name:'查看备份计划',exact:true}).click();
   const [disabledSchedule]=await Promise.all([
     page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id+'/schedule'&&r.request().method()==='POST'),
