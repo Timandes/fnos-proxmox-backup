@@ -91,8 +91,8 @@ if(args[0]==='backup'){
  assert.match(id,/^gui-[a-f0-9-]{36}$/);assert(Number.isSafeInteger(time)&&time>0);
  assert(args[1].startsWith('data.pxar:'));assert(isAbsolute(args[1].slice('data.pxar:'.length)));
  assert.deepEqual(args,['backup',args[1],...common,'--backup-type','host','--backup-id',id,'--backup-time',String(time),'--crypt-mode','none']);
- const target=join(store,id,'files');assert(inside(scratch,target));
- mkdirSync(join(store,id),{recursive:true});
+ const target=join(store,id,String(time),'files');assert(inside(scratch,target));
+ mkdirSync(join(store,id,String(time)),{recursive:true});
  cpSync(args[1].slice('data.pxar:'.length),target,{recursive:true,errorOnExist:true,force:false});
  writeFileSync(snapshotFile,JSON.stringify({'backup-type':'host','backup-id':id,'backup-time':time}));
 }else if(args[0]==='snapshot'&&args[1]==='list'){
@@ -113,7 +113,7 @@ if(args[0]==='backup'){
   parent=join(parent,part);closeSync(openSync(parent,constants.O_RDONLY|constants.O_DIRECTORY));
  }
  assert.deepEqual(args,['restore',args[1],'data.pxar',args[3],...common,'--crypt-mode','none','--ignore-ownership','true']);
- cpSync(join(store,row['backup-id'],'files'),args[3],{recursive:true,errorOnExist:true,force:false});
+ cpSync(join(store,row['backup-id'],String(row['backup-time']),'files'),args[3],{recursive:true,errorOnExist:true,force:false});
 }else{throw new Error('Unsupported synthetic CLI invocation');}
 `, {mode:0o700});
 
