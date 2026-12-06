@@ -41,6 +41,13 @@ test('upsert replaces a run and restart marks unfinished runs interrupted persis
   assert.equal((await restarted.list(taskA)).length,1);assert.equal((await restarted.list(taskA))[0].detail,'cli_auth_failed');
 });
 
+test('history preserves the full relative restore path accepted by the 1024-character form',async t=>{
+  const {stateDir}=await fixture(t),history=createRunHistory({stateDir});
+  const destination=Array.from({length:20},()=> 'a'.repeat(30)).join('/');
+  await history.upsert(record(1,{kind:'restore',destination}));
+  assert.equal((await history.list(taskA))[0].destination,destination);
+});
+
 test('global limit removes oldest records across tasks and serializes concurrent updates',async t=>{
   const {stateDir}=await fixture(t),history=createRunHistory({stateDir,limit:3});
   await Promise.all(Array.from({length:20},(_,n)=>history.upsert(record(n+1,{taskId:n%2?taskB:taskA,startedAt:`2026-12-06T01:00:${String(n).padStart(2,'0')}.000Z`}))));

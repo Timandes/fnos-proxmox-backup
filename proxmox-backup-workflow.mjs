@@ -253,8 +253,13 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
       ticking=true;
       try{
         await init();
-        for(const task of tasks.filter(item=>item.schedule.enabled)){
-          const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy});
+        let reserved=busy;
+        const occurrences=tasks.filter(item=>item.schedule.enabled).map(task=>{
+          const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy:reserved});
+          if(decision==='run')reserved=true;
+          return {task,decision};
+        });
+        for(const {task,decision} of occurrences){
           if(decision==='wait')continue;
           if(busy){
             if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await skipped(task,decision==='missed'?'schedule_missed':'schedule_blocked');}
@@ -268,7 +273,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
               // All task metadata writes share the executor lock. Commit and
               // sync advancement before any credential access or CLI work.
               task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());await save();
-              if(decision!=='run'){await skipped(task,'schedule_missed');return;}
+              if(decision!=='run'){await skipped(task,decision==='blocked'?'schedule_blocked':'schedule_missed');return;}
               if(!(await api.scheduling()).available)fail('credential_unavailable',503);
               if(await authorizeScheduled(task.schedule.ownerUid,publicCopy(task))!==true)fail('authorization_required',403);
               await shares.resolve(task.schedule.ownerUid,task.shareId,'read');
@@ -340,6 +345,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
     async restore(uid,id,body,signal){
       if(!inputKeys(body,['secret','snapshot','archive','shareId','destination']))fail('invalid_task');
       signal=boundedSignal(signal);
+      if(typeof body.destination!=='string'||body.destination.length>1024)fail('invalid_path');
       assertRelative(body.destination);
       return perform(uid,id,'restore',body,signal,async(task,credential)=>{
         if(typeof body.snapshot!=='string'||!body.snapshot.startsWith('host/'+task.backupId+'/'))fail('snapshot_not_allowed');

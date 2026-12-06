@@ -10,7 +10,7 @@ const states=new Set(['running','succeeded','failed','interrupted','skipped']);
 const fail=(code='storage_unavailable',status=503)=>{throw Object.assign(new Error(code),{code,status});};
 const copy=value=>JSON.parse(JSON.stringify(value));
 const timestamp=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().replace('.000Z','Z')===value.replace('.000Z','Z');
-const relativePath=value=>typeof value==='string'&&value.length>0&&value.length<=512&&!/^[\/]|[\\\x00-\x1f\x7f]/.test(value)&&value.split('/').every(part=>part&&part!=='.'&&part!=='..');
+const relativePath=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/^[\/]|[\\\x00-\x1f\x7f]/.test(value)&&value.split('/').every(part=>part&&part!=='.'&&part!=='..');
 const newest=(a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt)||b.id.localeCompare(a.id);
 const maxBytes=1024*1024;
 

@@ -75,6 +75,25 @@ test('a busy scheduled occurrence cannot restore enabled disk state after the ad
   }
 });
 
+test('one due batch claims the executor once and skips other simultaneous occurrences',async t=>{
+  const {file,options,task}=await fixture(t);
+  const setup=createWorkflow(options);
+  const second=await setup.create(1000,{...structuredClone(metadata),name:'Second daily',connection:{...metadata.connection,tokenId:'fixture@pbs!second'}});
+  const rows=JSON.parse(await fs.readFile(file,'utf8'));
+  for(const row of rows){
+    row.manualBackupAt=new Date(now-60000).toISOString();
+    row.manualBackupFor=createHash('sha256').update(JSON.stringify([row.shareId,row.source,row.connection])).digest('hex');
+    row.schedule={enabled:true,time:'00:00',timeZone:'UTC',ownerUid:1000,nextRunAt:new Date(now).toISOString()};
+  }
+  await fs.writeFile(file,JSON.stringify(rows));
+  let reads=0;
+  const workflow=createWorkflow({...options,credentials:{...options.credentials,get:async()=>{reads++;throw Object.assign(new Error('credential_unavailable'),{code:'credential_unavailable'});}}});
+  await workflow.tick();
+  assert.equal(reads,1,'Other due tasks must not silently queue behind the first occurrence.');
+  assert.equal((await workflow.runs(task.id))[0].state,'failed');
+  assert.equal((await workflow.runs(second.id))[0].detail,'schedule_blocked');
+});
+
 async function assertMalformedLegacyIsSafe(t, id) {
   const {file, options} = await fixture(t), rows = JSON.parse(await fs.readFile(file, 'utf8'));
   const marker = 'synthetic-raw-diagnostic-never-public';

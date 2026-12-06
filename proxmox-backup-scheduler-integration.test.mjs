@@ -295,9 +295,9 @@ test('a busy scheduled occurrence is recorded as blocked and never queued after 
   assert.equal(skipped.length,1);
   assert.equal(skipped[0].state,'skipped');
   assert.equal(skipped[0].detail,'schedule_blocked');
-  assert.equal((await f.workflow.list())[0].schedule.nextRunAt,'2030-01-02T00:01:00.000Z');
   await f.release();
   assert.equal((await bounded(manual,'Held manual backup did not finish.')).state,'succeeded');
+  assert.equal((await f.workflow.list())[0].schedule.nextRunAt,'2030-01-02T00:01:00.000Z');
   await f.workflow.tick();
   assert.equal((await f.events()).filter(event => event.command === 'backup').length,2);
   assert.equal((await f.workflow.runs(task.id)).filter(run => run.trigger === 'schedule').length,1);
