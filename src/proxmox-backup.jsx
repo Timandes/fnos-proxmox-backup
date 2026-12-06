@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './proxmox-backup.css';
+import {Diagnostics} from './proxmox-backup-diagnostics.jsx';
 const dates=['2026-11-21 02:00','2026-11-20 02:00'];
 const seed=[{id:1,name:'项目资料',folder:'Projects',archive:'projects.pxar',state:'成功',snapshots:dates},{id:2,name:'照片归档',folder:'Photos',archive:'photos.pxar',state:'尚未运行',snapshots:[]}];
 function App(){
@@ -34,4 +35,4 @@ function App(){
  {panel==='日志'&&<><h2>任务日志</h2><p>{logs[selected]??'此任务尚无运行日志。'}</p><button onClick={()=>show(null)}>关闭</button></>}
  </aside>}</div><footer>按照 11 月 21 日原型：左侧导航 · 中间任务 · 右侧恢复面板</footer></div>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+createRoot(document.getElementById('root')).render(import.meta.env.MODE === 'fnos' ? <Diagnostics/> : <App/>);
