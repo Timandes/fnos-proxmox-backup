@@ -1,0 +1,33 @@
+# 飞牛 PBS 备份客户端 GUI：v0.1 规格
+
+状态：设计基线，未实现 fnOS 集成。原型：design/fnos-pbs-client-mockup.png。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
+
+## 1. 用户与范围
+
+面向 fnOS 管理员，从 NAS 授权的共享目录创建文件级备份。首版闭环：配置目标 → 测试 PBS 连接 → 新建手动任务 → 查看运行结果 → 浏览任务快照与归档 → 恢复到授权共享内一个尚不存在的新目录。首版不做计划调度、保留/清理、覆盖恢复、VM 备份、浏览快照文件树或跨引擎迁移。桌面导航和布局沿用原图：左侧备份任务、快照与恢复、连接设置；中间任务和最近结果；右侧恢复面板。
+
+## 2. 包与运行方式
+
+- 仓库：Timandes/fnos-pbs-client-gui；原创代码 Apache-2.0。
+- 应用显示名建议 Proxmox Backup Client GUI；GUI 包名候选 cn.timandes.fnos.pbs-gui，首版 x86。
+- Node.js 22 + Express，React + Vite；React 静态产物由 Express 提供；应用生命周期由 fnOS 管理。生产不运行 Vite 开发服务器。
+- manifest 直接声明 `install_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli`。不内嵌 CLI，不调用 apt，不在 GUI 安装脚本下载 DEB，不回退到 PATH 上同名程序。开发机可先手动安装两个依赖。CLI 上架后，在未安装依赖的真机验证应用中心拉取、升级和缺失依赖分别如何表现。
+- 服务以 GUI 的专用非 root 用户运行；飞牛统一网关转发到应用安装 target 内 Unix socket，不监听额外 TCP 端口。按 /app/{appname} 设计资源及 API 路径。文档建议公开路径避免点号；先在真机验证带点候选包名的路由和静态资源，再注册永久包名。如果失败，先拿无点 ID 做对照，再由维护者确认，不更改原 CLI ID。
+- 网关负责验证登录，应用负责权限。所有生产 API 要求网关提供有效用户 ID 且管理员标志为 true；缺失、格式非法、非管理员均拒绝。限制 Socket 访问并真机检查外部自带身份头不能绕过网关；写操作检查来源并防 CSRF。原型的本地 mock 服务不进 FPK。
+
+## 3. 执行与数据
+
+- CLI 固定使用 `/var/apps/cn.timandes.fnos.pbs-cli/target/bin/proxmox-backup-client`，版本探测和 PBS 连接测试分开。缺失、无法执行或版本不兼容时显示明确指引，不尝试自行安装。首个验证版本为当前 CLI 包内的 4.0.11-1；逐条实测所用命令和 JSON 输出后再宣布更宽版本范围。
+- 后端用固定命令与参数数组启动子进程，不经 shell，不提供任意 CLI 字符串输入。连接、备份、列快照、恢复各自做参数校验。PBS 连接测试基于指定命名空间列快照，不以 datastore 全局状态为成功判据。
+- 目标配置含地址、端口、datastore、namespace、Auth ID、凭据引用、TLS 信任信息。TLS 使用可信 CA 或由管理员独立确认的指纹，不允许跳过验证；密钥只在后端私有存储和进程间传递，优先通过 PBS_PASSWORD_FD，禁止进入参数、日志或浏览器持久化。
+- 源与恢复目的地都从已授权共享选择；服务端验证规范路径及授权边界，拒绝越界、链接逃逸和覆盖。首次用声明的临时 data-share 验证 GUI 用户读写，不能把此权限假设推广到任意现有共享。
+- GUI 数据存于应用数据目录。最小对象：目标、任务、运行记录、恢复点。任务运行态：待运行 → 运行中 → 成功／失败；同一任务同时只能有一个运行。记录退出状态和脱敏日志；重启后不要把中断任务标为成功。恢复记录保留原目标、快照和归档的标识。
+
+## 4. 真机验收顺序
+
+1. 先验证点桌面图标能打开 GUI，网关静态资源和 API 正常。管理员可进入；普通用户、缺失用户身份及伪造请求不能执行操作。
+2. GUI 自身运行账户执行 CLI version，记录版本；验缺依赖、CLI 升级后仍能运行，以及启停、卸载重装。验临时共享读写，未授权共享不可访问。
+3. 在 pbs-2 为测试预建 fnos-gui-test 命名空间，对专用用户和 Token 仅授 DatastoreBackup 范围，不能触及 pve-2 或 pve-4 的 VM 备份。验证连接、备份一小目录、选目标快照和归档恢复到新目录并比对 SHA-256。验失败时 UI 有原因，日志不泄露凭据。
+4. CLI 上架后在干净设备复测依赖自动安装；GUI 签名与提审另行处理。代码仓初始化和本地模拟测试不算真机验收。
+
+资料：[飞牛应用依赖](https://github.com/ckcoding/fnnas-docs/blob/55565f67a90327792e2255957f789076d77fdb0c/docs/core-concepts/dependency.md) · [飞牛统一网关](https://github.com/ckcoding/fnnas-docs/blob/55565f67a90327792e2255957f789076d77fdb0c/docs/core-concepts/gateway-registration.md) · [Proxmox 客户端](https://pbs.proxmox.com/docs/backup-client.html) · [PBS 权限](https://pbs.proxmox.com/docs/user-management.html)
