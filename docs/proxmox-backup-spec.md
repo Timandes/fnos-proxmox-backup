@@ -1,6 +1,6 @@
 # Proxmox Backup：v0.1 规格
 
-状态：0.1.1 已在 fnOS 真机验证管理员入口和 CLI 4.0.11 诊断；0.1.4 连接测试支持根命名空间与用户密码认证，待在 fnOS 真机验收。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
+状态：0.1.5 已修复正式网关 umask 导致的临时目录权限问题，并在 NAS-11 的飞牛 HTTPS 桌面通过现有 API Token 验证 CLI 4.0.11 对 PBS-2 `main` 根命名空间的只读连接，HTTP 200 / connected；Socket 保持 0600。连接测试还支持用户密码认证，其完整验收另行执行。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
 
 ## 1. 用户与范围
 

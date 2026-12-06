@@ -22,7 +22,7 @@ npm start
 
 `npm run build` 分别产出原型 `dist/` 和只读诊断 `dist-fnos/`。fnOS 服务入口为 `proxmox-backup-gateway.mjs`，由非 root 的包用户启动，只监听 `${TRIM_APPDEST}/proxmox-backup.sock`。入口使用 `/app/proxmox-backup/`；管理员可查看本地 CLI 版本，不需要备份服务器地址或凭据。诊断报告的是 CLI 自报版本（例如 `4.0.11`），不展示 Debian 包的修订号（例如 `-1`）。诊断不等于已经验证备份服务器连接。
 
-目前本地测试使用回环 HTTP 和临时测试可执行文件，覆盖网关路由、身份头校验和探测结果。fnOS 实际转发身份头、Unix Socket 权限及已安装 CLI 的 JSON 输出待真机验收。
+本地测试使用回环 HTTP 和临时测试可执行文件，覆盖网关路由、身份头校验和探测结果。0.1.5 已在 NAS-11 验证管理员桌面入口、CLI 4.0.11 和 Socket `0600`，并完成真实 PBS 只读连接测试；伪造身份头等攻击场景的真机验收仍待单独执行。
 
 ### 打诊断 FPK
 
@@ -38,11 +38,15 @@ npm start
 
 仓库根目录的 Apache 2.0 许可证随包保留在 `app/server/licenses/Apache-2.0.txt`，而非 FPK 根目录的安装协议位置。
 
-### 连接测试（0.1.4 开发版）
+### 连接测试（0.1.5 开发版）
 
 在飞牛桌面以管理员身份打开应用，填写 PBS 地址、端口（默认 8007）、Datastore、命名空间（留空为根）和凭据（API Token ID＋密钥，或含 Realm 的用户名＋密码）。测试账号及 Token 可在所需路径上授予只读的 `DatastoreAudit`，不需要授予备份写入权限。若 PBS 用自签名证书，请从可信管理渠道取得服务器的 SHA-256 指纹；仅在系统 CA 无法验证时使用该指纹。请通过可信 HTTPS 访问飞牛界面（默认端口 5667）。HTTP 下不显示凭据表单；如果内嵌入口阻止表单提交，用「在浏览器新标签页打开」。
 
 测试只执行指定命名空间的备份组列表查询，不保存连接配置或密钥，不执行备份、恢复、删除或清理。失败后可展开错误详情，查看分类提示与诊断代码；不返回 CLI 原始日志。成功表示 Token 能查询它有权看到的组，不代表能写入或能恢复。
+
+0.1.5 修复正式网关 `umask 0177` 使临时目录缺少执行权限、测试在 CLI 启动前返回 502 的问题。连接测试显式将自己新建的 HOME、config 和 cache 目录设为 `0700`，不改变全局 umask；网关 Socket 保持 `0600`。回归覆盖该 umask 下根命名空间查询、临时目录权限及成功／失败后的清理，并启动正式入口验证 Socket 权限和匿名请求拒绝。
+
+2026-12-06 15:44（Asia/Shanghai）真机验收：NAS-11 已安装 0.1.5，部署源码哈希与构建产物一致。通过飞牛 HTTPS 桌面内嵌应用，以现有 API Token 和经 PBS 管理通道独立核对的证书指纹，查询 `pbs-2.timandes.net:8007` 的 `main`、根命名空间（表单留空）。`POST /app/proxmox-backup/api/connection/test` 返回 HTTP 200、`{"state":"connected"}`，页面显示连接成功，无错误详情，密钥输入框自动清空。测试后临时目录已清理，非 root 包用户和 `umask 0177`、Socket `0600` 均保持；未修改 PBS 证书、权限或备份数据。该验收只证明备份组列表可读，不涵盖写入或恢复。
 
 
 开发者验收：从待发 FPK 解出 `app.tgz` 中的 `server/`，在装有 Playwright、Chromium 和 OpenSSL 的 Linux 上运行 `node scripts/check-proxmox-backup-browser.mjs /解包目录/server /CLI路径/proxmox-backup-client`。该回归测试只访问本机的模拟飞牛网关和 PBS HTTPS 接口，用真实 CLI 4.0.11 检查密钥输入、提交、成功/失败处理和 HTTP 输入保护。可用 `PB_CHROMIUM` 指定已安装的 Chromium。

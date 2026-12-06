@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {mkdir, mkdtemp, rm} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, rm} from 'node:fs/promises';
 import {isIP} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -44,9 +44,15 @@ function failureDetail(stderr) {
 export async function testConnection(cliPath, {repository, namespace, secret, fingerprint}, signal, timeout = 15000) {
   const home = await mkdtemp(join(tmpdir(), 'proxmox-backup-connection-'));
   try {
+    // The gateway's socket umask (0177) also strips directory traversal bits.
+    // Restore owner-only access on these fresh private directories, not globally.
+    await chmod(home, 0o700);
     const config = join(home, 'config');
     const cache = join(home, 'cache');
-    await Promise.all([mkdir(config, {mode: 0o700}), mkdir(cache, {mode: 0o700})]);
+    for (const path of [config, cache]) {
+      await mkdir(path, {mode: 0o700});
+      await chmod(path, 0o700);
+    }
     if (signal.aborted) return {state:'connection_failed'};
     return await new Promise((resolve) => {
       const env = {LC_ALL: 'C', HOME: home, XDG_CONFIG_HOME: config, XDG_CACHE_HOME: cache, PBS_PASSWORD_FD: '3'};
