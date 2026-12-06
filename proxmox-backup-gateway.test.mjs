@@ -10,7 +10,7 @@ import {createGatewayApp} from './proxmox-backup-gateway.mjs';
 const base = '/app/proxmox-backup';
 const admin = ['X-Trim-Userid', '1000', 'X-Trim-Isadmin', 'true'];
 const version = base + '/api/status';
-const valid = 'printf \'%s\\n\' \'{"client":{"version":"4.0.11","release":"1"}}\'';
+const valid = 'printf \'%s\\n\' \'{"client":{"version":"4.0","release":"11","repoid":"example-source-revision"}}\'';
 
 async function fixture(t, script, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'pb-tdd-'));
@@ -52,7 +52,7 @@ test('admin gets local-only CLI version, with a fixed argv and no inherited PBS 
   const res = await http(version + '?repository=ignored');
   assert.equal(res.status, 200);
   assert.equal(res.headers['cache-control'], 'no-store');
-  assert.deepEqual(JSON.parse(res.body), {cli: {state: 'ready', version: '4.0.11', release: '1'}});
+  assert.deepEqual(JSON.parse(res.body), {cli: {state: 'ready', version: '4.0.11'}});
 });
 
 test('missing executable and filesystem permission denied have separate diagnostics', async (t) => {
@@ -63,10 +63,10 @@ test('missing executable and filesystem permission denied have separate diagnost
 });
 
 test('other versions are visible but not called ready; malformed output and stderr are not exposed', async (t) => {
-  const newer = await fixture(t, valid.replace('4.0.11','4.1.0'));
+  const newer = await fixture(t, valid.replace('4.0','4.1'));
   const broken = await fixture(t, 'printf "%s\\n" "confidential fixture"; echo "private stderr" >&2');
   const failed = await fixture(t, 'echo "private stderr" >&2; exit 3');
-  assert.deepEqual(JSON.parse((await newer(version)).body), {cli: {state: 'unsupported', version: '4.1.0', release: '1'}});
+  assert.deepEqual(JSON.parse((await newer(version)).body), {cli: {state: 'unsupported', version: '4.1.11'}});
   for (const http of [broken, failed]) assert.deepEqual(JSON.parse((await http(version)).body), {cli: {state: 'failed'}});
 });
 

@@ -38,13 +38,15 @@ function localVersion(cliPath, timeout) {
       }
       try {
         const {client} = JSON.parse(stdout);
-        const {version, release} = client;
-        if (typeof version !== 'string' || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) ||
-            typeof release !== 'string' || !/^\d{1,8}$/.test(release)) {
+        const {version: majorMinor, release: patch} = client;
+        if (typeof majorMinor !== 'string' || !/^\d{1,4}\.\d{1,4}$/.test(majorMinor) ||
+            typeof patch !== 'string' || !/^\d{1,8}$/.test(patch)) {
           return resolve({state: 'failed'});
         }
-        const state = version === '4.0.11' && release === '1' ? 'ready' : 'unsupported';
-        return resolve({state, version, release});
+        // Proxmox encodes major.minor and patch separately; the Debian revision is not reported.
+        const version = majorMinor + '.' + patch;
+        const state = version === '4.0.11' ? 'ready' : 'unsupported';
+        return resolve({state, version});
       } catch {
         return resolve({state: 'failed'});
       }

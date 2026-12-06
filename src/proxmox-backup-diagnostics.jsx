@@ -18,7 +18,7 @@ export function Diagnostics() {
       if (!response.ok) throw new Error();
       const {cli} = await response.json();
       const message = messages[cli.state] ?? '无法识别 CLI 状态。';
-      return cli.version && cli.release ? message + '：' + cli.version + '-' + cli.release : message;
+      return cli.version ? message + '：' + cli.version : message;
     }).then(setStatus).catch((error) => {
       if (error.name !== 'AbortError') setStatus('无法读取 CLI 诊断结果。');
     });

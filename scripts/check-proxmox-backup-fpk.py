@@ -29,6 +29,7 @@ with tarfile.open(args.package, "r:*") as package:
     for icon in ("ICON.PNG", "ICON_256.PNG"):
         assert read(package, icon).startswith(b"\x89PNG\r\n\x1a\n")
     member_names = {m.name.removeprefix("./") for m in package}
+    assert "LICENSE" not in member_names, "FPK root LICENSE must not trigger installer prompt"
     if args.signed:
         for name in ("signature.json", "checksums.json", "developer.crt"):
             assert read(package, "META-INF/" + name), name
@@ -41,6 +42,7 @@ with tarfile.open(args.package, "r:*") as package:
         assert ui["allUsers"] is False
         for size in (64, 256):
             assert read(app, f"ui/images/icon_{size}.png").startswith(b"\x89PNG\r\n\x1a\n")
+        assert b"Apache License" in read(app, "server/licenses/Apache-2.0.txt")
         read(app, "server/proxmox-backup-gateway.mjs")
         read(app, "server/dist-fnos/index.html")
         assert json.loads(read(app, "server/node_modules/express/package.json"))["name"] == "express"
