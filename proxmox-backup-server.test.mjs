@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {createApp} from './server.mjs';
+import {createApp} from './proxmox-backup-server.mjs';
 test('Express serves the built React preview and a clearly mocked status endpoint',async()=>{
  const server=createApp().listen(0,'127.0.0.1');
  await once(server,'listening');

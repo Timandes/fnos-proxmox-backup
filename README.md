@@ -4,8 +4,8 @@
 
 飞牛应用包名为 `proxmox-backup`，计划使用统一网关前缀 `/app/proxmox-backup`。
 
-- [v0.1 规格](docs/SPEC.md)
-- [原版界面稿](design/fnos-pbs-client-mockup.png)
+- [v0.1 规格](docs/proxmox-backup-spec.md)
+- [界面原型](design/proxmox-backup-mockup.svg)
 
 当前是模拟原型，不是可安装 FPK，不接触真实 PBS、CLI、凭据或文件。示例状态随页面刷新重置。
 

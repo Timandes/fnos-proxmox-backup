@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="740" viewBox="0 0 1280 740" role="img" aria-labelledby="title">
+<title id="title">Proxmox Backup 界面原型</title>
+<style>text{font:16px system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#15243a}.brand{font-size:22px;font-weight:700}.heading{font-size:28px;font-weight:700}.bold{font-weight:700}.muted{fill:#526780;font-size:14px}.white{fill:#fff;font-weight:700}.blue{fill:#194ebd;font-weight:700}.green{fill:#087653;font-weight:700}</style>
+<rect x="0" y="0" width="1280" height="740" fill="#e8eef6" stroke="none" rx="0"/>
+<rect x="24" y="24" width="1232" height="692" fill="#ffffff" stroke="#dbe4ef" rx="18"/>
+<rect x="46" y="41" width="34" height="34" fill="#1c50c8" stroke="none" rx="8"/>
+<text x="57" y="65" class="white">P</text>
+<text x="94" y="65" class="brand">Proxmox Backup</text>
+<text x="1028" y="64" class="muted">界面原型 · 示例数据</text>
+<path d="M24 89H1256" fill="none" stroke="#dbe4ef"/>
+<rect x="25" y="90" width="195" height="624" fill="#f4f7fb" stroke="none" rx="0"/>
+<path d="M220 90H220V715" fill="none" stroke="#dbe4ef"/>
+<rect x="40" y="114" width="165" height="42" fill="#e2edff" stroke="none" rx="8"/>
+<text x="54" y="141" class="blue">备份任务</text>
+<text x="54" y="191" class="body">快照与恢复</text>
+<text x="54" y="237" class="body">连接设置</text>
+<path d="M48 292H196" fill="none" stroke="#dbe4ef"/>
+<text x="52" y="326" class="bold">备份目标</text>
+<text x="52" y="352" class="muted">backup.example.com</text>
+<text x="52" y="374" class="muted">proxmox-backup-demo</text>
+<rect x="221" y="90" width="654" height="624" fill="#f8fafc" stroke="none" rx="0"/>
+<path d="M875 90H875V715" fill="none" stroke="#dbe4ef"/>
+<text x="248" y="143" class="heading">备份任务</text>
+<text x="248" y="174" class="muted">选择 NAS 共享目录，备份到 Proxmox Backup Server。</text>
+<rect x="248" y="198" width="116" height="38" fill="#1c50c8" stroke="none" rx="8"/>
+<text x="263" y="223" class="white">＋ 新建任务</text>
+<rect x="377" y="198" width="101" height="38" fill="#ffffff" stroke="#cad7e9" rx="8"/>
+<text x="390" y="223" class="blue">立即备份</text>
+<text x="780" y="223" class="muted">2 个任务</text>
+<rect x="248" y="259" width="600" height="185" fill="#ffffff" stroke="#dbe4ef" rx="10"/>
+<rect x="249" y="260" width="598" height="40" fill="#edf2f8" stroke="none" rx="8"/>
+<text x="265" y="287" class="bold">任务 / 来源</text>
+<text x="615" y="287" class="bold">最近结果</text>
+<rect x="249" y="301" width="598" height="71" fill="#eaf2ff" stroke="none" rx="0"/>
+<text x="265" y="328" class="bold">项目资料</text>
+<text x="265" y="352" class="muted">共享文件夹 / Projects</text>
+<text x="615" y="328" class="green">成功</text>
+<text x="265" y="398" class="bold">照片归档</text>
+<text x="265" y="422" class="muted">共享文件夹 / Photos</text>
+<text x="615" y="398" class="muted">尚未运行</text>
+<rect x="248" y="478" width="600" height="113" fill="#ffffff" stroke="#dbe4ef" rx="10"/>
+<text x="265" y="513" class="bold">项目资料 · 最近一次备份</text>
+<text x="265" y="543" class="muted">示例：备份成功，未连接实际服务器。</text>
+<text x="265" y="570" class="blue">查看任务日志      查看快照</text>
+<text x="900" y="130" class="blue">快照与恢复</text>
+<text x="900" y="166" class="heading">恢复项目资料</text>
+<text x="900" y="195" class="muted">选择备份版本和恢复位置。</text>
+<text x="900" y="232" class="bold">快照时间</text>
+<rect x="900" y="245" width="322" height="40" fill="#ffffff" stroke="#cad7e9" rx="8"/>
+<text x="912" y="271" class="body">示例快照 02:00</text>
+<text x="900" y="317" class="bold">归档</text>
+<rect x="900" y="330" width="322" height="40" fill="#ffffff" stroke="#cad7e9" rx="8"/>
+<text x="912" y="356" class="body">projects.pxar</text>
+<text x="900" y="402" class="bold">恢复到</text>
+<rect x="900" y="415" width="322" height="40" fill="#ffffff" stroke="#cad7e9" rx="8"/>
+<text x="912" y="441" class="body">恢复测试 / Projects-demo</text>
+<rect x="900" y="485" width="322" height="56" fill="#eaf2ff" stroke="none" rx="8"/>
+<text x="912" y="518" class="blue">恢复到新目录，不覆盖原有文件。</text>
+<rect x="900" y="562" width="104" height="40" fill="#1c50c8" stroke="none" rx="8"/>
+<text x="911" y="588" class="white">确认恢复</text>
+<rect x="1017" y="562" width="64" height="40" fill="#ffffff" stroke="#cad7e9" rx="8"/>
+<text x="1033" y="588" class="blue">取消</text>
+</svg>

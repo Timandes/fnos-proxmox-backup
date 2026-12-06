@@ -1,6 +1,6 @@
 # Proxmox Backup：v0.1 规格
 
-状态：设计基线，未实现 fnOS 集成。原型：design/fnos-pbs-client-mockup.png。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
+状态：设计基线，未实现 fnOS 集成。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
 
 ## 1. 用户与范围
 
@@ -19,7 +19,7 @@
 
 - CLI 固定使用 `/var/apps/cn.timandes.fnos.pbs-cli/target/bin/proxmox-backup-client`，版本探测和 PBS 连接测试分开。缺失、无法执行或版本不兼容时显示明确指引，不尝试自行安装。首个验证版本为当前 CLI 包内的 4.0.11-1；逐条实测所用命令和 JSON 输出后再宣布更宽版本范围。
 - 后端用固定命令与参数数组启动子进程，不经 shell，不提供任意 CLI 字符串输入。连接、备份、列快照、恢复各自做参数校验。PBS 连接测试基于指定命名空间列快照，不以 datastore 全局状态为成功判据。
-- 目标配置含地址、端口、datastore、namespace、Auth ID、凭据引用、TLS 信任信息。TLS 使用可信 CA 或由管理员独立确认的指纹，不允许跳过验证；密钥只在后端私有存储和进程间传递，优先通过 PBS_PASSWORD_FD，禁止进入参数、日志或浏览器持久化。
+- 目标配置含地址、端口、datastore、namespace、Auth ID、凭据引用、TLS 信任信息。TLS 使用可信 CA 或由管理员独立确认的指纹，不允许跳过验证；凭据仅保存在后端私有存储中，优先通过文件描述符传给 CLI，不进入命令行参数、日志或浏览器持久化。项目自定义环境变量统一使用 `PB_` 前缀；若 CLI 要求特定变量名（如 `PBS_PASSWORD_FD`），只在启动 CLI 子进程时按上游协议映射，不作为本项目配置项。
 - 源与恢复目的地都从已授权共享选择；服务端验证规范路径及授权边界，拒绝越界、链接逃逸和覆盖。首次用声明的临时 data-share 验证 GUI 用户读写，不能把此权限假设推广到任意现有共享。
 - GUI 数据存于应用数据目录。最小对象：目标、任务、运行记录、恢复点。任务运行态：待运行 → 运行中 → 成功／失败；同一任务同时只能有一个运行。记录退出状态和脱敏日志；重启后不要把中断任务标为成功。恢复记录保留原目标、快照和归档的标识。
 
@@ -27,7 +27,7 @@
 
 1. 先验证点桌面图标能打开 GUI，网关静态资源和 API 正常。管理员可进入；普通用户、缺失用户身份及伪造请求不能执行操作。
 2. GUI 自身运行账户执行 CLI version，记录版本；验缺依赖、CLI 升级后仍能运行，以及启停、卸载重装。验临时共享读写，未授权共享不可访问。
-3. 在 pbs-2 为测试预建 fnos-gui-test 命名空间，对专用用户和 Token 仅授 DatastoreBackup 范围，不能触及 pve-2 或 pve-4 的 VM 备份。验证连接、备份一小目录、选目标快照和归档恢复到新目录并比对 SHA-256。验失败时 UI 有原因，日志不泄露凭据。
+3. 在独立测试服务器（示例：`backup.example.com`）预建 `proxmox-backup-test` 命名空间，只对专用用户和 Token 授予该命名空间的 `DatastoreBackup` 权限，不访问生产数据或其他命名空间。验证连接、备份一小目录、选目标快照和归档恢复到新目录并比对 SHA-256。验失败时 UI 有原因，日志不泄露凭据。
 4. CLI 上架后在干净设备复测依赖自动安装；GUI 签名与提审另行处理。代码仓初始化和本地模拟测试不算真机验收。
 
 资料：[飞牛应用依赖](https://github.com/ckcoding/fnnas-docs/blob/55565f67a90327792e2255957f789076d77fdb0c/docs/core-concepts/dependency.md) · [飞牛统一网关](https://github.com/ckcoding/fnnas-docs/blob/55565f67a90327792e2255957f789076d77fdb0c/docs/core-concepts/gateway-registration.md) · [Proxmox 客户端](https://pbs.proxmox.com/docs/backup-client.html) · [PBS 权限](https://pbs.proxmox.com/docs/user-management.html)

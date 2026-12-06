@@ -1,11 +1,11 @@
 import React,{useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import './style.css';
+import './proxmox-backup.css';
 const dates=['2026-11-21 02:00','2026-11-20 02:00'];
 const seed=[{id:1,name:'项目资料',folder:'Projects',archive:'projects.pxar',state:'成功',snapshots:dates},{id:2,name:'照片归档',folder:'Photos',archive:'photos.pxar',state:'尚未运行',snapshots:[]}];
 function App(){
  const [page,nav]=useState('备份任务'),[tasks,update]=useState(seed),[selected,select]=useState(1),[panel,show]=useState('恢复'),[notice,announce]=useState(''),[diag,diagnose]=useState('检查中'),[logs,setLogs]=useState({1:'示例：备份完成，未连接实际 PBS。'});
- const [dest,setDest]=useState('恢复测试 / Projects-20261121'),[connection,setConnection]=useState({host:'pbs-2（示例）',namespace:'fnos-demo'});
+ const [dest,setDest]=useState('恢复测试 / Projects-demo'),[connection,setConnection]=useState({host:'backup.example.com',namespace:'proxmox-backup-demo'});
  const [draft,setDraft]=useState(connection);
  const task=tasks.find(t=>t.id===selected);
  useEffect(()=>{if(location.protocol==='file:'){diagnose('未接入 CLI（离线预览）');return;}fetch('./api/status').then(r=>{if(!r.ok)throw Error();return r.json()}).then(d=>diagnose(d.client)).catch(()=>diagnose('演示后端未连接'));},[]);
