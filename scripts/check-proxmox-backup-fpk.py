@@ -44,7 +44,9 @@ with tarfile.open(args.package, "r:*") as package:
             assert read(app, f"ui/images/icon_{size}.png").startswith(b"\x89PNG\r\n\x1a\n")
         assert b"Apache License" in read(app, "server/licenses/Apache-2.0.txt")
         read(app, "server/proxmox-backup-gateway.mjs")
+        read(app, "server/proxmox-backup-connection.mjs")
         read(app, "server/dist-fnos/index.html")
+        assert any("测试连接".encode() in read(app, n) for n in (m.name.removeprefix("./") for m in app) if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
         assert json.loads(read(app, "server/node_modules/express/package.json"))["name"] == "express"
         names = {m.name.removeprefix("./") for m in app}
         assert not any(PurePosixPath(n).name in {"proxmox-backup-client", "proxmox-backup-server.mjs", "vite", ".DS_Store", "developer.key"} for n in names)

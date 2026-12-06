@@ -23,14 +23,14 @@ async function fixture(t, script, options = {}) {
     await new Promise((resolve) => server.close(resolve));
     await rm(dir, {recursive: true, force: true});
   });
-  return (path, headers = admin, method = 'GET') => new Promise((resolve, reject) => {
+  return (path, headers = admin, method = 'GET', body) => new Promise((resolve, reject) => {
     const req = request({hostname: '127.0.0.1', port: server.address().port, path, method, headers: ['Host', 'localhost', ...headers]}, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => resolve({status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString()}));
     });
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -93,4 +93,41 @@ test('gateway redirects to the trailing slash, serves built assets, and does not
   assert.equal((await http('/api/status')).status, 404);
   assert.equal((await http(base + '/api/backup', admin, 'POST')).status, 404);
   assert.equal((await http(version, admin, 'POST')).status, 404);
+});
+
+const connection = base + '/api/connection/test';
+const sameOrigin = ['Content-Type', 'application/json', 'Sec-Fetch-Site', 'same-origin', 'Origin', 'https://nas.example.com'];
+const input = {host: 'backup.example.com', port: 8007, datastore: 'store', namespace: 'team/test', tokenId: 'tester@pbs!gui', secret: 'fixture-only-secret'};
+const probe = (http, body = input, headers = [...admin, ...sameOrigin]) => http(connection, headers, 'POST', JSON.stringify(body));
+
+test('connection test lists only the exact namespace; passes token secret via fd, not args or inherited env', async (t) => {
+  const http = await fixture(t, [
+    'if [ "$1" = version ]; then ' + valid + '; exit; fi',
+    '[ "$#" = 7 ] && [ "$1" = list ] && [ "$2" = --repository ] && [ "$3" = "tester@pbs!gui@backup.example.com:8007:store" ] && [ "$4" = --ns ] && [ "$5" = team/test ] && [ "$6" = --output-format ] && [ "$7" = json ] || exit 1',
+    '[ "$PBS_PASSWORD_FD" = 3 ] && [ -z "${PBS_PASSWORD+x}" ] && [ -d "$XDG_CACHE_HOME" ] && [ -d "$XDG_CONFIG_HOME" ] || exit 2',
+    'IFS= read -r secret <&3 && [ "$secret" = fixture-only-secret ] || exit 3',
+    'printf \'[]\\n\'',
+  ].join('\n'));
+  const res = await probe(http);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(res.body), {state: 'connected'});
+});
+
+test('requires admin, same-origin browser POST and validated explicitly scoped fields', async (t) => {
+  const http = await fixture(t, valid);
+  assert.equal((await probe(http, input, sameOrigin)).status, 401);
+  assert.equal((await probe(http, input, [...admin, ...sameOrigin.slice(0, 2)])).status, 403);
+  assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'same-origin' ? 'same-site' : v)])).status, 403);
+  assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'https://nas.example.com' ? 'http://nas.example.com' : v)])).status, 403);
+  for (const fields of [{namespace: ''}, {namespace: 'x//y'}, {host: 'https://backup.example.com'}, {port: 65536}, {datastore: '--x'}, {tokenId: 'root@pam'}, {secret: 'x\ny'}, {fingerprint: '01'}]) {
+    assert.deepEqual(JSON.parse((await probe(http, {...input, ...fields})).body), {error: 'invalid_connection'});
+  }
+});
+
+test('does not report connection for a failed list or leak CLI output', async (t) => {
+  const http = await fixture(t, 'if [ "$1" = version ]; then ' + valid + '; exit; fi\necho fixture-only-secret >&2; printf \'[]\\n\'; exit 1');
+  const res = await probe(http);
+  assert.equal(res.status, 502);
+  assert.deepEqual(JSON.parse(res.body), {state: 'connection_failed'});
 });

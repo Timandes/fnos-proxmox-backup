@@ -1,6 +1,6 @@
 # Proxmox Backup：v0.1 规格
 
-状态：已开始实现网关只读诊断；FPK 和 fnOS 真机集成尚未验收。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
+状态：0.1.1 已在 fnOS 真机验证管理员入口和 CLI 4.0.11 诊断；0.1.2 增加只读连接测试，待真机验收。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
 
 ## 1. 用户与范围
 
@@ -13,13 +13,13 @@
 - Node.js 22 + Express，React + Vite；React 静态产物由 Express 提供；应用生命周期由 fnOS 管理。生产不运行 Vite 开发服务器。
 - manifest 直接声明 `install_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli`。不内嵌 CLI，不调用 apt，不在 GUI 安装脚本下载 DEB，不回退到 PATH 上同名程序。开发机可先手动安装两个依赖。CLI 上架后，在未安装依赖的真机验证应用中心拉取、升级和缺失依赖分别如何表现。
 - 服务以 GUI 的专用非 root 用户运行；飞牛统一网关转发到应用安装 target 内 Unix socket，不监听额外 TCP 端口。桌面入口与 `gatewayPrefix` 使用 `/app/proxmox-backup`，静态资源和 API 都放在此前缀下。首个真机验证覆盖桌面入口、静态资源和 API；本地模拟原型仍从 `/` 打开。
-- 网关负责验证登录，应用负责权限。首个实现为只读 CLI 版本诊断；不开放备份或恢复接口。所有生产 API 要求网关提供有效用户 ID 且管理员标志为 true；缺失、格式非法、非管理员均拒绝。限制 Socket 访问并真机检查外部自带身份头不能绕过网关；写操作检查来源并防 CSRF。原型的本地 mock 服务不进 FPK。
+- 网关负责验证登录，应用负责权限。当前实现为只读 CLI 版本诊断和连接测试；不开放备份或恢复接口。所有生产 API 要求网关提供有效用户 ID 且管理员标志为 true；缺失、格式非法、非管理员均拒绝。限制 Socket 访问并真机检查外部自带身份头不能绕过网关；写操作检查来源并防 CSRF。原型的本地 mock 服务不进 FPK。
 
 ## 3. 执行与数据
 
 - CLI 固定使用 `/var/apps/cn.timandes.fnos.pbs-cli/target/bin/proxmox-backup-client`，版本探测和 PBS 连接测试分开。缺失、无法执行或版本不兼容时显示明确指引，不尝试自行安装。首个目标版本是当前 CLI 包内的 4.0.11-1。探测调用本地 `version --output-format json`，不传目标、不继承父进程的仓库或凭据变量；不把版本匹配视为 PBS 连接成功。逐条实测所用命令和 JSON 输出后再宣布更宽版本范围。
-- 后端用固定命令与参数数组启动子进程，不经 shell，不提供任意 CLI 字符串输入。连接、备份、列快照、恢复各自做参数校验。PBS 连接测试基于指定命名空间列快照，不以 datastore 全局状态为成功判据。
-- 目标配置含地址、端口、datastore、namespace、Auth ID、凭据引用、TLS 信任信息。TLS 使用可信 CA 或由管理员独立确认的指纹，不允许跳过验证；凭据仅保存在后端私有存储中，优先通过文件描述符传给 CLI，不进入命令行参数、日志或浏览器持久化。项目自定义环境变量统一使用 `PB_` 前缀；若 CLI 要求特定变量名（如 `PBS_PASSWORD_FD`），只在启动 CLI 子进程时按上游协议映射，不作为本项目配置项。
+- 后端用固定命令与参数数组启动子进程，不经 shell，不提供任意 CLI 字符串输入。连接、备份、列快照、恢复各自做参数校验。PBS 连接测试基于指定非根命名空间列备份组，不以 datastore 全局状态为成功判据。
+- 目标配置含地址、端口、datastore、namespace、Auth ID、凭据引用、TLS 信任信息。TLS 使用可信 CA 或由管理员独立确认的指纹，不允许跳过验证；0.1.2 测试不保存凭据；后续若增加已保存目标，凭据仅保存在后端私有存储中。连接测试通过文件描述符传给 CLI，不进入命令行参数、日志或浏览器持久化。项目自定义环境变量统一使用 `PB_` 前缀；若 CLI 要求特定变量名（如 `PBS_PASSWORD_FD`），只在启动 CLI 子进程时按上游协议映射，不作为本项目配置项。
 - 源与恢复目的地都从已授权共享选择；服务端验证规范路径及授权边界，拒绝越界、链接逃逸和覆盖。首次用声明的临时 data-share 验证 GUI 用户读写，不能把此权限假设推广到任意现有共享。
 - GUI 数据存于应用数据目录。最小对象：目标、任务、运行记录、恢复点。任务运行态：待运行 → 运行中 → 成功／失败；同一任务同时只能有一个运行。记录退出状态和脱敏日志；重启后不要把中断任务标为成功。恢复记录保留原目标、快照和归档的标识。
 
@@ -27,7 +27,7 @@
 
 1. 先验证点桌面图标能打开 GUI，网关静态资源和 API 正常。管理员可进入；普通用户、缺失用户身份及伪造请求不能执行操作。
 2. GUI 自身运行账户执行 CLI version，记录版本；验缺依赖、CLI 升级后仍能运行，以及启停、卸载重装。验临时共享读写，未授权共享不可访问。
-3. 在独立测试服务器（示例：`backup.example.com`）预建 `proxmox-backup-test` 命名空间，只对专用用户和 Token 授予该命名空间的 `DatastoreBackup` 权限，不访问生产数据或其他命名空间。验证连接、备份一小目录、选目标快照和归档恢复到新目录并比对 SHA-256。验失败时 UI 有原因，日志不泄露凭据。
+3. 在独立测试服务器（示例：`backup.example.com`）预建 `proxmox-backup-test` 命名空间，连接测试只对专用用户和 Token 授予该命名空间的 `DatastoreAudit`；验证空列表成功、错误指纹或无权限的命名空间失败。后续备份验收单独按需授予 `DatastoreBackup`，备份一小目录、恢复到新目录并比对 SHA-256。日志不泄露凭据。
 4. CLI 上架后在干净设备复测依赖自动安装；GUI 签名与提审另行处理。代码仓初始化和本地模拟测试不算真机验收。
 
 资料：[飞牛应用依赖](https://github.com/ckcoding/fnnas-docs/blob/55565f67a90327792e2255957f789076d77fdb0c/docs/core-concepts/dependency.md) · [飞牛统一网关](https://github.com/ckcoding/fnnas-docs/blob/55565f67a90327792e2255957f789076d77fdb0c/docs/core-concepts/gateway-registration.md) · [Proxmox 客户端](https://pbs.proxmox.com/docs/backup-client.html) · [PBS 权限](https://pbs.proxmox.com/docs/user-management.html)

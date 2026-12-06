@@ -1,7 +1,7 @@
 appname=proxmox-backup
-version=0.1.1
+version=0.1.2
 display_name=Proxmox Backup
-desc=Proxmox Backup 本地 CLI 诊断，仅供测试
+desc=Proxmox Backup CLI 诊断与命名空间只读连接测试
 maintainer=Timandes
 maintainer_url=https://github.com/Timandes/fnos-proxmox-backup
 distributor=Timandes

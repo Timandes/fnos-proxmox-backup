@@ -1,4 +1,5 @@
 import express from 'express';
+import {parseConnection, testConnection} from './proxmox-backup-connection.mjs';
 import {execFile} from 'node:child_process';
 import {isAbsolute, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -65,6 +66,39 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500} = {}) {
   app.get(PB_PREFIX + '/api/status', async (_req, res) => {
     res.json({cli: await localVersion(cliPath, timeout)});
   });
+  let connectionBusy = false;
+  app.post(PB_PREFIX + '/api/connection/test',
+    (req, res, next) => {
+      // Browsers, not page scripts, set Fetch Metadata. Reject missing metadata.
+      const origin = singleHeader(req, 'origin');
+      if (singleHeader(req, 'sec-fetch-site') !== 'same-origin' ||
+          !/^https:\/\/[^/?#\s]+$/.test(origin ?? '')) return res.status(403).json({error: 'same_origin_required'});
+      if (!req.is('application/json')) return res.status(415).json({error: 'json_required'});
+      next();
+    },
+    express.json({limit: '4kb', inflate: false}),
+    async (req, res) => {
+      const settings = parseConnection(req.body);
+      if (!settings) return res.status(400).json({error: 'invalid_connection'});
+      if (connectionBusy) return res.status(429).json({error: 'connection_busy'});
+      connectionBusy = true;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      res.once('close', abort);
+      try {
+        const cli = await localVersion(cliPath, timeout);
+        if (cli.state !== 'ready') return res.status(503).json({state: 'cli_unavailable'});
+        const state = await testConnection(cliPath, settings, controller.signal);
+        if (!controller.signal.aborted) res.status(state === 'connected' ? 200 : state === 'connection_timeout' ? 504 : 502).json({state});
+      } catch {
+        if (!controller.signal.aborted) res.status(502).json({state: 'connection_failed'});
+      } finally {
+        connectionBusy = false;
+        res.off('close', abort);
+      }
+    },
+    (err, _req, res, _next) => res.status(err.status === 413 ? 413 : 400).json({error: 'invalid_connection'})
+  );
   app.use(PB_PREFIX + '/api', (_req, res) => res.status(404).json({error: 'not_found'}));
   app.use(PB_PREFIX, express.static(PB_DIST));
   app.use((_req, res) => res.status(404).json({error: 'not_found'}));

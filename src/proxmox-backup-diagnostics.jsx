@@ -9,6 +9,64 @@ const messages = {
   'timeout': 'CLI 版本探测超时。',
 };
 
+const probeMessages = {
+  connected: '连接成功：已读取测试账号在指定命名空间可见的备份组。未验证备份写入或恢复。',
+  cli_unavailable: '本地 CLI 不可用或版本不匹配，请先检查版本探测结果。',
+  connection_timeout: '连接测试超时，请检查地址、端口及 NAS 到服务器的网络。',
+  connection_failed: '无法读取备份组。请检查网络、证书、Token 和该命名空间的权限。',
+  invalid_connection: '连接参数格式不正确，请检查填写内容。',
+  same_origin_required: '飞牛入口未传递连接测试所需的安全信息。请从飞牛桌面打开应用。',
+  connection_busy: '已有连接测试在运行，请稍后再试。',
+  administrator_required: '需要飞牛管理员权限。',
+  invalid_gateway_identity: '需要从飞牛桌面以管理员身份打开应用。',
+};
+
+function ConnectionForm() {
+  const [busy, setBusy] = useState(false);
+  const secure = location.protocol === 'https:';
+  const [status, setStatus] = useState('');
+  async function submit(event) {
+    event.preventDefault();
+    if (!secure || busy) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const payload = Object.fromEntries(fields);
+    payload.port = Number(payload.port);
+    form.elements.namedItem('secret').value = '';
+    setBusy(true);
+    setStatus('正在测试…');
+    try {
+      const response = await fetch('./api/connection/test', {
+        method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(25000),
+      });
+      const result = await response.json();
+      setStatus(probeMessages[result.state ?? result.error] ?? '连接测试未完成，请检查飞牛应用入口。');
+    } catch {
+      setStatus('未收到连接测试结果，请检查飞牛应用入口或稍后重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className="pb-connection">
+    <h2>连接设置</h2>
+    <p>仅列出指定命名空间的备份组。不保存 Token，不写入备份服务器。</p>
+    {!secure && <p>请从可信的 HTTPS 飞牛桌面地址打开后再输入密钥。</p>}
+    <form method="post" autoComplete="off" onSubmit={submit}>
+      <label>服务器地址<input name="host" placeholder="backup.example.com" maxLength="253" required /></label>
+      <label>端口<input name="port" type="number" defaultValue="8007" min="1" max="65535" required /></label>
+      <label>Datastore<input name="datastore" maxLength="32" required /></label>
+      <label>命名空间<input name="namespace" placeholder="proxmox-backup-test" maxLength="230" required /></label>
+      <label>API Token ID<input name="tokenId" placeholder="tester@pbs!gui" maxLength="162" required /></label>
+      <label>Token 密钥<input name="secret" type="password" disabled={!secure} autoComplete="off" maxLength="256" required /></label>
+      <label>TLS SHA-256 指纹（可选）<input name="fingerprint" placeholder="仅在系统不信任服务端证书时使用" maxLength="95" /></label>
+      <button type="submit" disabled={busy || !secure}>{busy ? '测试中…' : '测试连接'}</button>
+    </form>
+    <p role="status">{status}</p>
+  </section>;
+}
+
 export function Diagnostics() {
   const [status, setStatus] = useState('正在检查 CLI…');
   useEffect(() => {
@@ -29,7 +87,8 @@ export function Diagnostics() {
     <main>
       <h1>CLI 版本探测</h1>
       <p role="status">{status}</p>
-      <p>此页只检查本地客户端，不连接备份服务器，也不执行备份或恢复。</p>
+      <p>以上版本探测只检查本地客户端。</p>
+      <ConnectionForm />
     </main>
   </div>;
 }

@@ -30,7 +30,7 @@ cp -R "$PB_ROOT/packages/proxmox-backup" "$PB_STAGE"
 PB_SERVER="$PB_STAGE/app/server"
 mkdir -p "$PB_SERVER" "$PB_STAGE/app/ui/images"
 cp -R "$PB_ROOT/dist-fnos" "$PB_SERVER/"
-cp "$PB_ROOT"/{proxmox-backup-gateway.mjs,package.json,package-lock.json} "$PB_SERVER/"
+cp "$PB_ROOT"/{proxmox-backup-gateway.mjs,proxmox-backup-connection.mjs,package.json,package-lock.json} "$PB_SERVER/"
 mkdir -p "$PB_SERVER/licenses"
 cp "$PB_ROOT/LICENSE" "$PB_SERVER/licenses/Apache-2.0.txt"
 (
