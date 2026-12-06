@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "proxmox-backup.main": {
+      "title": "Proxmox Backup",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/proxmox-backup",
+      "gatewaySocket": "proxmox-backup.sock",
+      "url": "/app/proxmox-backup",
+      "allUsers": false
+    }
+  }
+}

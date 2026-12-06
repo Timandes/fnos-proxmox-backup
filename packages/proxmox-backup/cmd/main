@@ -1,0 +1,78 @@
+#!/bin/bash
+set -eu
+umask 077
+: "${TRIM_APPDEST:?}" "${TRIM_PKGVAR:?}"
+PB_NODE=/var/apps/nodejs_v22/target/bin/node
+PB_ENTRY="$TRIM_APPDEST/server/proxmox-backup-gateway.mjs"
+PB_SOCKET="$TRIM_APPDEST/proxmox-backup.sock"
+PB_PIDFILE="$TRIM_PKGVAR/proxmox-backup.pid"
+PB_LOG="$TRIM_PKGVAR/proxmox-backup.log"
+
+if (( EUID == 0 )); then
+  echo "Proxmox Backup must run as the package user." >&2
+  exit 1
+fi
+
+exec 9>"$TRIM_PKGVAR/proxmox-backup.lock"
+flock -w 15 9
+
+is_service() {
+  local pb_pid="$1"
+  local -a pb_argv=()
+  [[ "$pb_pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pb_pid" 2>/dev/null || return 1
+  mapfile -d '' -t pb_argv < "/proc/$pb_pid/cmdline" 2>/dev/null || return 1
+  [[ "${pb_argv[0]:-}" == "$PB_NODE" && "${pb_argv[1]:-}" == "$PB_ENTRY" ]]
+}
+
+PB_PID=
+if [[ -f "$PB_PIDFILE" ]]; then
+  read -r PB_PID < "$PB_PIDFILE" || true
+fi
+
+case "${1:-}" in
+  start)
+    if is_service "$PB_PID"; then
+      [[ -S "$PB_SOCKET" ]]
+      exit
+    fi
+    if [[ ! -x "$PB_NODE" ]]; then
+      echo "Missing executable nodejs_v22 dependency." >&2
+      exit 1
+    fi
+    if [[ -e "$PB_SOCKET" || -L "$PB_SOCKET" ]]; then
+      echo "Gateway socket path already exists; inspect it before restarting." >&2
+      exit 1
+    fi
+    "$PB_NODE" "$PB_ENTRY" </dev/null >"$PB_LOG" 2>&1 9>&- &
+    PB_PID=$!
+    printf '%s\n' "$PB_PID" > "$PB_PIDFILE"
+    for _ in {1..30}; do
+      if [[ -S "$PB_SOCKET" ]] && is_service "$PB_PID"; then exit 0; fi
+      kill -0 "$PB_PID" 2>/dev/null || break
+      sleep 0.2
+    done
+    if is_service "$PB_PID"; then kill -TERM "$PB_PID"; fi
+    echo "Gateway failed to start; see proxmox-backup.log." >&2
+    exit 1
+    ;;
+  stop)
+    if is_service "$PB_PID"; then
+      kill -TERM "$PB_PID"
+      for _ in {1..30}; do
+        is_service "$PB_PID" || break
+        sleep 0.2
+      done
+      if is_service "$PB_PID"; then
+        echo "Gateway did not stop; inspect proxmox-backup.log." >&2
+        exit 1
+      fi
+    fi
+    rm -f "$PB_PIDFILE"
+    ;;
+  status)
+    if [[ -S "$PB_SOCKET" ]] && is_service "$PB_PID"; then exit 0; fi
+    exit 3
+    ;;
+  *) exit 1 ;;
+esac

@@ -23,3 +23,15 @@ npm start
 `npm run build` 分别产出原型 `dist/` 和只读诊断 `dist-fnos/`。fnOS 服务入口为 `proxmox-backup-gateway.mjs`，由非 root 的包用户启动，只监听 `${TRIM_APPDEST}/proxmox-backup.sock`。入口使用 `/app/proxmox-backup/`；管理员可查看本地 CLI 版本，不需要备份服务器地址或凭据。诊断不等于已经验证备份服务器连接。
 
 目前本地测试使用回环 HTTP 和临时测试可执行文件，覆盖网关路由、身份头校验和探测结果。fnOS 实际转发身份头、Unix Socket 权限及已安装 CLI 的 JSON 输出待真机验收。
+
+### 打诊断 FPK
+
+在 Linux x86-64 上用 Node.js 22、Python 3 和飞牛官方 fnpack 构建：
+
+```bash
+./scripts/build-proxmox-backup-fpk.sh /绝对路径/fnpack ./out
+```
+
+默认生成未签名诊断包，仅用于有权手动安装测试包的设备。如果飞牛要求签名，可在本地把开发者私钥和证书的路径作为第三、四个参数。不要把私钥提交到仓库。打包脚本会测试代码、只打入 fnOS 生产构建和运行依赖，然后回读 FPK 检查清单、入口和包内容。
+
+真机先安装 Node.js 22 和 Proxmox Backup Client，再手动安装诊断包；此时不验证商店拉取 CLI 的能力。用管理员打开应用，应看到本地 CLI 诊断状态；普通账号不能直接读诊断 API。若应用打不开，先查应用日志和网关，勿放宽 Socket 权限。如安装界面要求签名，用签名包重试，不关闭校验。
