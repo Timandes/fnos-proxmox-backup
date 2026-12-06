@@ -1,5 +1,4 @@
 import React, {useEffect, useState} from 'react';
-import {ManualWorkflow} from './proxmox-backup-workflow.jsx';
 
 const messages = {
   'ready': '版本与首版目标一致',
@@ -37,8 +36,8 @@ const diagnosticDetails = {
   unknown: 'CLI 未返回可识别的原因。为保护凭据，不显示原始命令和日志。',
 };
 
-function HttpsRequired() {
-  const url = new URL(location.href);
+export function HttpsRequired() {
+  const url = new URL(typeof location==='undefined'?'http://localhost/':location.href);
   // Offer a link only for the documented standard port pairs. A custom port
   // cannot be inferred safely; never move query strings or auth data across origins.
   const ports = new Map([['5666', '5667'], ['8000', '8001'], ['', '']]);
@@ -50,13 +49,11 @@ function HttpsRequired() {
   </div>;
 }
 
-function ConnectionForm() {
+export function ConnectionForm({secure=typeof location!=='undefined'&&location.protocol==='https:'&&window.origin!=='null',embedded=typeof window!=='undefined'&&window.top!==window,initialConnection={},onDenied=()=>{},onBusy=()=>{}}={}) {
   const [busy, setBusy] = useState(false);
-  const [authMethod, setAuthMethod] = useState('token');
+  const [authMethod, setAuthMethod] = useState(initialConnection.authMethod??'token');
   const [detail, setDetail] = useState('');
-  const https = location.protocol === 'https:';
-  const secure = https && window.origin !== 'null';
-  const embedded = window.top !== window;
+  const https = typeof location!=='undefined'&&location.protocol==='https:';
   const [status, setStatus] = useState('');
   async function submit(event) {
     event.preventDefault();
@@ -67,6 +64,7 @@ function ConnectionForm() {
     payload.port = Number(payload.port);
     form.elements.namedItem('secret').value = '';
     setBusy(true);
+    onBusy(true);
     setDetail('');
     setStatus('正在测试…');
     try {
@@ -77,34 +75,37 @@ function ConnectionForm() {
       });
       const result = await response.json();
       const code = result.state ?? result.error;
+      if(['administrator_required','invalid_gateway_identity'].includes(code))onDenied(code);
       setStatus(probeMessages[code] ?? '连接测试未完成，请检查飞牛应用入口。');
       if (code !== 'connected') setDetail(result.detail ?? (diagnosticDetails[code] ? code : 'unknown'));
     } catch {
       setStatus('未收到连接测试结果，请检查飞牛应用入口或稍后重试。');
       setDetail('transport_failed');
     } finally {
+      payload.secret='';
       setBusy(false);
+      onBusy(false);
     }
   }
   return <section className="pb-connection">
-    <h2>连接设置</h2>
+    <h3>PBS 连接测试</h3>
     <p>仅列出指定命名空间的备份组。不保存密码或 Token 密钥，不写入备份服务器。</p>
     {!https && <HttpsRequired />}
     {https && !secure && <p role="alert">当前应用窗口不允许安全提交。请在浏览器新标签页打开后再填写。</p>}
     {https && embedded && <p><a href="/app/proxmox-backup/" target="_blank" rel="noopener noreferrer">在浏览器新标签页打开</a></p>}
     {secure && <form method="post" autoComplete="off" onSubmit={submit}>
-      <label>服务器地址<input name="host" placeholder="backup.example.com" maxLength="253" required /></label>
-      <label>端口<input name="port" type="number" defaultValue="8007" min="1" max="65535" required /></label>
-      <label>Datastore<input name="datastore" maxLength="32" required /></label>
-      <label>命名空间<input name="namespace" placeholder="留空＝根命名空间" maxLength="230" /></label>
+      <label>服务器地址<input name="host" defaultValue={initialConnection.host??''} placeholder="backup.example.com" maxLength="253" required /></label>
+      <label>端口<input name="port" type="number" defaultValue={initialConnection.port??8007} min="1" max="65535" required /></label>
+      <label>Datastore<input name="datastore" defaultValue={initialConnection.datastore??''} maxLength="32" required /></label>
+      <label>命名空间<input name="namespace" defaultValue={initialConnection.namespace??''} placeholder="留空＝根命名空间" maxLength="230" /></label>
       <label>认证方式<select name="authMethod" value={authMethod} onChange={event => setAuthMethod(event.target.value)}>
         <option value="token">API Token</option><option value="password">用户名＋密码</option>
       </select></label>
       {authMethod === 'token'
-        ? <label>API Token ID<input key="token-id" name="tokenId" placeholder="tester@pbs!gui" maxLength="162" required /></label>
-        : <label>用户名（含 Realm）<input key="username" name="username" placeholder="tester@pbs" maxLength="97" required /></label>}
+        ? <label>API Token ID<input key="token-id" name="tokenId" defaultValue={initialConnection.tokenId??''} placeholder="tester@pbs!gui" maxLength="162" required /></label>
+        : <label>用户名（含 Realm）<input key="username" name="username" defaultValue={initialConnection.username??''} placeholder="tester@pbs" maxLength="97" required /></label>}
       <label>{authMethod === 'token' ? 'Token 密钥' : '密码'}<input key={authMethod} name="secret" type="password" autoComplete="new-password" spellCheck={false} autoCapitalize="none" maxLength="256" required /></label>
-      <label>TLS SHA-256 指纹（可选）<input name="fingerprint" placeholder="仅填写从 PBS 控制台核对的指纹" maxLength="95" /></label>
+      <details open={!!initialConnection.fingerprint||undefined}><summary>TLS 信任：系统 CA / 可选指纹</summary><label>TLS SHA-256 指纹（可选）<input name="fingerprint" defaultValue={initialConnection.fingerprint??''} placeholder="仅填写从 PBS 控制台核对的指纹" maxLength="95" /></label></details>
       <button type="submit" disabled={busy}>{busy ? '测试中…' : '测试连接'}</button>
     </form>}
     <p role="status">{status}</p>
@@ -138,7 +139,6 @@ export function Diagnostics() {
       <p role="status">{status}</p>
       <p>以上版本探测只检查本地客户端。</p>
       <ConnectionForm />
-      <ManualWorkflow secure={location.protocol === 'https:' && window.origin !== 'null'} />
     </main>
   </div>;
 }

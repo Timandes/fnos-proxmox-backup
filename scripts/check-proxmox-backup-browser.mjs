@@ -90,13 +90,15 @@ try {
     await page.goto(httpsUrl + '/test-desktop');
   }
   const frame = desktop.frameLocator('iframe');
-  await frame.getByText('版本与首版目标一致：4.0.11').waitFor();
+  await frame.getByRole('button',{name:'连接设置',exact:true}).click();
+  await frame.getByText('Proxmox Backup Client 4.0.11',{exact:true}).waitFor();
   assert.equal(await frame.getByRole('link',{name:'在浏览器新标签页打开'}).getAttribute('href'), base);
   await frame.getByLabel('服务器地址').fill('127.0.0.1');
   await frame.getByLabel('端口',{exact:true}).fill(String(fakePBS));
   await frame.getByLabel('Datastore').fill('example');
   await frame.getByLabel('命名空间').fill('team/test');
   await frame.getByLabel('API Token ID').fill('tester@pbs!gui');
+  await frame.getByText('TLS 信任：系统 CA / 可选指纹',{exact:true}).click();
   await frame.getByLabel('TLS SHA-256 指纹（可选）').fill(new X509Certificate(cert).fingerprint256);
   const input = frame.getByLabel('Token 密钥',{exact:true});
   await input.click();
@@ -133,6 +135,7 @@ try {
   const [standalone] = await Promise.all([
     desktop.waitForEvent('popup'), frame.getByRole('link',{name:'在浏览器新标签页打开'}).click(),
   ]);
+  await standalone.getByRole('button',{name:'连接设置',exact:true}).click();
   await standalone.getByLabel('Token 密钥',{exact:true}).waitFor();
   assert(await standalone.getByLabel('Token 密钥',{exact:true}).isEditable());
   console.log('Browser OK: HTTP form blocked; HTTPS embedded and standalone inputs editable; real CLI verified token success, safe error details, and password login to root namespace.');

@@ -6,6 +6,7 @@ const messages = {
   snapshot_not_allowed: '该快照不属于当前任务，请重新读取快照。',
   archive_not_allowed: '该归档不属于所选快照，请重新选择。',
   task_not_found: '任务不存在，请刷新任务列表。',
+  task_changed: '任务配置已变化，本次操作已拒绝。请刷新并重新确认来源与目标。',
   authorization_required: '缺少共享授权或访问权限，请检查共享目录的授权。',
   authorization_unavailable: '无法检查共享授权，已停止操作。',
   workflow_unavailable: '手动备份服务尚不可用。',

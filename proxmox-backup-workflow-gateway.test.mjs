@@ -6,6 +6,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createGatewayApp} from './proxmox-backup-gateway.mjs';
+import {taskPrecondition} from './proxmox-backup-task-revision.mjs';
 
 const base='/app/proxmox-backup/api';
 const admin={'x-trim-userid':'1000','x-trim-isadmin':'true'};
@@ -36,6 +37,15 @@ test('workflow API is administrator-only, HTTPS same-origin JSON and hides syste
   assert.equal(rejected.status,403);assert.deepEqual(JSON.parse(rejected.body),{error:'authorization_required'});
   assert(!(await readFile(join(stateDir,'tasks.json'),'utf8')).includes('private-secret'));
 });
+test('old browser clients without a task configuration precondition cannot submit secrets or overwrite tasks',async t=>{
+  const {call}=await fixture(t);const metadata={name:'Guarded',shareId:'share-test',source:'',connection};
+  const created=JSON.parse((await call('/tasks','POST',metadata,{...admin,...origin})).body).task;
+  for(const suffix of ['', '/backup','/snapshots','/restore','/schedule']){
+    const result=await call('/tasks/'+created.id+suffix,'POST',{...metadata,secret:'synthetic-stale-client'},{...admin,...origin});
+    assert.equal(result.status,409);assert.deepEqual(JSON.parse(result.body),{error:'task_changed'});
+  }
+  assert.deepEqual(JSON.parse((await call('/tasks')).body).tasks,[created]);
+});
 
 test('editing saved tasks requires administrator HTTPS JSON and rejects scope or credential injection',async(t)=>{
   const {call,stateDir}=await fixture(t);
@@ -48,15 +58,16 @@ test('editing saved tasks requires administrator HTTPS JSON and rejects scope or
   assert.equal((await call(path,'POST',task,{...admin,...origin,'sec-fetch-site':'cross-site'})).status,403);
   assert.equal((await call(path,'POST',task,{...admin,...origin,origin:'http://nas.example.com'})).status,403);
   assert.equal((await call(path,'POST',task,{...admin,...origin,'content-type':'text/plain'})).status,415);
-  const saved=await call(path,'POST',{...task,name:'Edited task'},{...admin,...origin});
+  const saved=await call(path,'POST',{...task,name:'Edited task',expectedRevision:await taskPrecondition(JSON.parse(created.body).task)},{...admin,...origin});
   assert.equal(saved.status,200);assert.equal(JSON.parse(saved.body).task.id,id);
+  const expectedRevision=await taskPrecondition(JSON.parse(saved.body).task);
   for(const patch of [{secret:'synthetic-never-store'},{connection:{...connection,secret:'synthetic-never-store'}},{source:'../escape'},{backupId:'injected'}]){
-    const rejected=await call(path,'POST',{...task,...patch},{...admin,...origin});
+    const rejected=await call(path,'POST',{...task,...patch,expectedRevision},{...admin,...origin});
     assert.equal(rejected.status,400);assert(!rejected.body.includes('synthetic-never-store'));
   }
-  const denied=await call(path,'POST',{...task,shareId:'ungranted'},{...admin,...origin});
+  const denied=await call(path,'POST',{...task,shareId:'ungranted',expectedRevision},{...admin,...origin});
   assert.equal(denied.status,403);assert.deepEqual(JSON.parse(denied.body),{error:'authorization_required'});
-  const missing=await call('/tasks/00000000-0000-4000-8000-000000000000','POST',task,{...admin,...origin});
+  const missing=await call('/tasks/00000000-0000-4000-8000-000000000000','POST',{...task,expectedRevision},{...admin,...origin});
   assert.equal(missing.status,404);
   const rows=JSON.parse((await call('/tasks')).body).tasks;
   assert.equal(rows.length,1);assert.equal(rows[0].name,'Edited task');
@@ -70,9 +81,10 @@ test('schedule and history endpoints remain administrator-only and reject unsafe
   assert.equal((await call('/scheduling','GET',undefined,{})).status,401);
   const capability=await call('/scheduling');assert.equal(capability.status,200);assert.equal(JSON.parse(capability.body).available,false);
   assert.deepEqual(JSON.parse((await call('/tasks/'+id+'/runs')).body),{runs:[]});
-  const path='/tasks/'+id+'/schedule',body={enabled:true,time:'02:00',timeZone:'UTC',secret:'synthetic'};
+  const expectedRevision=await taskPrecondition(JSON.parse(made.body).task);
+  const path='/tasks/'+id+'/schedule',body={enabled:true,time:'02:00',timeZone:'UTC',secret:'synthetic',expectedRevision};
   assert.equal((await call(path,'POST',body,admin)).status,403);
   assert.equal((await call(path,'POST',body,{...admin,...origin,'x-trim-isadmin':'false'})).status,403);
   const prerequisite=await call(path,'POST',body,{...admin,...origin});assert.equal(prerequisite.status,409);assert.deepEqual(JSON.parse(prerequisite.body),{error:'manual_backup_required'});
-  assert.equal((await call(path,'POST',{enabled:false},{...admin,...origin})).status,200);
+  assert.equal((await call(path,'POST',{enabled:false,expectedRevision},{...admin,...origin})).status,200);
 });

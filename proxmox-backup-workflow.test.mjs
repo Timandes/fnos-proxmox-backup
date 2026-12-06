@@ -11,6 +11,18 @@ const connection = {host:'backup.example.com',port:8007,datastore:'example',name
 const secret = 'synthetic-one-operation-secret';
 const linux = {skip:process.platform !== 'linux' ? 'Descriptor-anchored workflow requires Linux.' : false};
 
+test('stale task configuration is rejected before credentials, CLI calls, or metadata writes',async t=>{
+  const f=await fixture(t);const body={name:'Original',shareId:'share-test',source:'',connection};
+  const task=await f.workflow.create(1000,body);
+  const expectedRevision=createHash('sha256').update(JSON.stringify([task.id,task.name,task.shareId,task.source,connection.host,connection.port,connection.datastore,connection.namespace,connection.authMethod,connection.tokenId,undefined,connection.fingerprint])).digest('hex');
+  const fresh=await f.workflow.update(1000,task.id,{...body,connection:{...connection,host:'changed.example.com'}});
+  for(const method of ['backup','snapshots','restore'])await assert.rejects(f.workflow[method](1000,task.id,{secret,expectedRevision,...(method==='restore'?{snapshot:'host/'+task.backupId+'/2026-12-06T00:00:00Z',archive:'data.pxar',shareId:'share-test',destination:'new-copy'}:{})}),{code:'task_changed',status:409});
+  await assert.rejects(f.workflow.update(1000,task.id,{...body,expectedRevision}),{code:'task_changed',status:409});
+  await assert.rejects(f.workflow.configureSchedule(1000,task.id,{enabled:true,time:'02:00',timeZone:'UTC',secret,expectedRevision}),{code:'task_changed',status:409});
+  assert.deepEqual(await f.workflow.list(),[fresh]);assert.deepEqual(await f.workflow.runs(task.id),[]);
+  await assert.rejects(access(join(f.store,'last-argv.json')));
+});
+
 async function fixture(t,options={}) {
   const dir = await mkdtemp(join(tmpdir(),'pb-workflow-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));

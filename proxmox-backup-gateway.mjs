@@ -107,7 +107,7 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   app.locals.workflow=workflow;
   const errors = new Map([
     ['invalid_task',400],['invalid_connection',400],['invalid_path',400],['unsafe_path',400],
-    ['snapshot_not_allowed',400],['archive_not_allowed',400],['task_not_found',404],
+    ['snapshot_not_allowed',400],['archive_not_allowed',400],['task_not_found',404],['task_changed',409],
     ['authorization_required',403],['authorization_unavailable',503],['workflow_unavailable',503],
     ['platform_unsupported',503],['cli_unavailable',503],['cli_failed',502],['cli_timeout',504],
     ['operation_busy',409],['target_exists',409],['filesystem_denied',403],['size_limit',413],
@@ -139,11 +139,16 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   app.get(PB_PREFIX+'/api/tasks',action(async()=>({body:{tasks:await workflow.list()}})));
   app.get(PB_PREFIX+'/api/scheduling',action(async()=>({body:await workflow.scheduling()})));
   app.get(PB_PREFIX+'/api/tasks/:id/runs',action(async(req)=>({body:{runs:await workflow.runs(req.params.id)}})));
-  app.post(PB_PREFIX+'/api/tasks/:id/schedule',...json,action(async(req,uid)=>({body:{task:await workflow.configureSchedule(uid,req.params.id,req.body)}})));
+  const precondition=(req,res,next)=>{
+    if(typeof req.body?.expectedRevision==='string'&&/^[a-f0-9]{64}$/.test(req.body.expectedRevision))return next();
+    if(req.body&&typeof req.body==='object'&&Object.hasOwn(req.body,'secret'))req.body.secret='';
+    res.status(409).json({error:'task_changed'});
+  };
+  app.post(PB_PREFIX+'/api/tasks/:id/schedule',...json,precondition,action(async(req,uid)=>({body:{task:await workflow.configureSchedule(uid,req.params.id,req.body)}})));
   app.post(PB_PREFIX+'/api/tasks',...json,action(async(req,uid)=>({status:201,body:{task:await workflow.create(uid,req.body)}})));
-  app.post(PB_PREFIX+'/api/tasks/:id',...json,action(async(req,uid)=>({body:{task:await workflow.update(uid,req.params.id,req.body)}})));
+  app.post(PB_PREFIX+'/api/tasks/:id',...json,precondition,action(async(req,uid)=>({body:{task:await workflow.update(uid,req.params.id,req.body)}})));
   for (const kind of ['backup','snapshots','restore']) {
-    app.post(PB_PREFIX+'/api/tasks/:id/'+kind,...json,action(async(req,uid,signal)=>({body:{[kind==='snapshots'?'snapshots':'run']:await workflow[kind](uid,req.params.id,req.body,signal)}})));
+    app.post(PB_PREFIX+'/api/tasks/:id/'+kind,...json,precondition,action(async(req,uid,signal)=>({body:{[kind==='snapshots'?'snapshots':'run']:await workflow[kind](uid,req.params.id,req.body,signal)}})));
   }
   app.use(PB_PREFIX+'/api', (err,_req,res,_next)=>res.status(err.status===413?413:400).json({error:'invalid_task'}));
   app.use(PB_PREFIX + '/api', (_req, res) => res.status(404).json({error: 'not_found'}));

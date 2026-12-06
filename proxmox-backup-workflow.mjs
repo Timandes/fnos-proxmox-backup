@@ -10,6 +10,7 @@ import {createRunHistory,validateRun} from './proxmox-backup-history.mjs';
 import {classifyCliError,RUN_DETAILS,safeDetail} from './proxmox-backup-errors.mjs';
 import {parseSchedule,nextOccurrence,dueDecision} from './proxmox-backup-schedule.mjs';
 import {createCredentialVault} from './proxmox-backup-credentials.mjs';
+import {taskRevision} from './proxmox-backup-task-revision.mjs';
 
 const fail=(code,status=400)=>{throw Object.assign(new Error(code),{code,status});};
 const uuid=/^[a-f0-9-]{36}$/;
@@ -19,6 +20,7 @@ const configurationHash=task=>createHash('sha256').update(JSON.stringify([task.s
 const binding=(task,ownerUid)=>({taskId:task.id,ownerUid,shareId:task.shareId,source:task.source,backupId:task.backupId,connection:task.connection});
 const calendarOf=schedule=>({enabled:schedule.enabled,time:schedule.time,timeZone:schedule.timeZone});
 const inputKeys=(body,keys)=>body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(key=>keys.includes(key));
+const requireRevision=(task,body)=>{if(body&&Object.hasOwn(body,'expectedRevision')&&(typeof body.expectedRevision!=='string'||body.expectedRevision!==createHash('sha256').update(taskRevision(task)).digest('hex')))fail('task_changed',409);};
 const inside=(root,path)=>{const p=relative(root,path);return p===''||!p.startsWith('..')&&!isAbsolute(p);};
 
 function connectionMetadata(value){
@@ -166,6 +168,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
     return {name:body.name.trim(),shareId:body.shareId,source,connection};
   }
   const settings=(task,body)=>{
+    requireRevision(task,body);
     if(typeof body.secret!=='string'||!parseConnection({...task.connection,secret:body.secret}))fail('invalid_connection');
     return parseConnection({...task.connection,secret:body.secret});
   };
@@ -228,11 +231,12 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
     async runs(id){await init();find(id);return history.list(id);},
     async scheduling(){await init();const ready=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available:ready,reason:ready?undefined:'credential_unavailable'};},
     async configureSchedule(uid,id,body){return exclusive(async()=>{
-      if(!inputKeys(body,['enabled','time','timeZone','secret']))fail('invalid_schedule');
+      if(!inputKeys(body,['enabled','time','timeZone','secret','expectedRevision']))fail('invalid_schedule');
       const task=find(id);
+      requireRevision(task,body);
       const schedule=parseSchedule(body.enabled?{enabled:body.enabled,time:body.time,timeZone:body.timeZone}:{enabled:body.enabled});
       if(!schedule.enabled){
-        if(Object.keys(body).some(key=>key!=='enabled'))fail('invalid_schedule');
+        if(Object.keys(body).some(key=>!['enabled','expectedRevision'].includes(key)))fail('invalid_schedule');
         const next={...task,schedule:{enabled:false}};
         const nextTasks=tasks.map(item=>item.id===id?next:item);await save(nextTasks);tasks=nextTasks;
         await credentials.remove(id);return publicCopy(next);
@@ -309,7 +313,9 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
       const nextTasks=[...tasks,task];await save(nextTasks);tasks=nextTasks;return publicCopy(task);
     });},
     async update(uid,id,body){return exclusive(async()=>{
-      const previous=find(id),config=await configuration(uid,body);
+      const previous=find(id);requireRevision(previous,body);
+      if(!inputKeys(body,['name','shareId','source','connection','expectedRevision']))fail('invalid_task');
+      const {expectedRevision,...metadata}=body,config=await configuration(uid,metadata);
       const changed=previous.shareId!==config.shareId||previous.source!==config.source||JSON.stringify(previous.connection)!==JSON.stringify(config.connection);
       const task={...previous,...config};
       if(changed){task.state='idle';delete task.lastRun;delete task.manualBackupAt;delete task.manualBackupFor;task.schedule={enabled:false};await credentials.remove(id);}
@@ -317,7 +323,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
       await save(nextTasks);tasks=nextTasks;return publicCopy(task);
     });},
     async backup(uid,id,body,signal,trigger='manual',locked=false){
-      if(!inputKeys(body,['secret']))fail('invalid_task');
+      if(!inputKeys(body,['secret','expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       return perform(uid,id,'backup',body,signal,async(task,credential)=>{
         const grant=await shares.resolve(uid,task.shareId,'read');
@@ -333,7 +339,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
       },trigger,locked);
     },
     async snapshots(uid,id,body,signal){
-      if(!inputKeys(body,['secret']))fail('invalid_task');
+      if(!inputKeys(body,['secret','expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       return exclusive(async()=>{
         const task=find(id),credential=settings(task,body);
@@ -343,7 +349,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
       });
     },
     async restore(uid,id,body,signal){
-      if(!inputKeys(body,['secret','snapshot','archive','shareId','destination']))fail('invalid_task');
+      if(!inputKeys(body,['secret','snapshot','archive','shareId','destination','expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       if(typeof body.destination!=='string'||body.destination.length>1024)fail('invalid_path');
       assertRelative(body.destination);

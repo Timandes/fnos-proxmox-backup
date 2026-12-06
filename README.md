@@ -7,7 +7,7 @@
 - [v0.1 规格](docs/proxmox-backup-spec.md)
 - [界面原型](design/proxmox-backup-mockup.svg)
 
-当前包含本地模拟原型和可手动安装的 fnOS 开发版 FPK。模拟原型不执行 CLI，示例状态随页面刷新重置。
+当前正式界面沿用已确认的原型布局：左侧导航、中间任务、按操作展开的右侧面板。默认首页不展示表单。本地和 fnOS 使用同一套 React 界面；原设计图保留作为设计基准。
 
 ```sh
 npm ci
@@ -16,11 +16,11 @@ npm test
 npm start
 ```
 
-本地访问 http://127.0.0.1:4173。原创代码采用 [Apache-2.0](LICENSE)。
+本地访问 http://127.0.0.1:4173，仅展示无共享、无任务的只读预览，不调用 CLI 或连接 PBS。完整交互使用隔离 HTTPS 网关验收；正式运行由 fnOS 提供管理员身份与共享授权。原创代码采用 [Apache-2.0](LICENSE)。
 
 ## fnOS 网关诊断（开发中）
 
-`npm run build` 分别产出原型 `dist/` 和 fnOS 界面 `dist-fnos/`。fnOS 服务入口为 `proxmox-backup-gateway.mjs`，由非 root 的包用户启动，只监听 `${TRIM_APPDEST}/proxmox-backup.sock`。入口使用 `/app/proxmox-backup/`；管理员可查看本地 CLI 版本，不需要备份服务器地址或凭据。诊断报告的是 CLI 自报版本（例如 `4.0.11`），不展示 Debian 包的修订号（例如 `-1`）。诊断不等于已经验证备份服务器连接。
+`npm run build` 将同一任务工作区分别构建至本地 `dist/` 和 fnOS `dist-fnos/`。fnOS 服务入口为 `proxmox-backup-gateway.mjs`，由非 root 的包用户启动，只监听 `${TRIM_APPDEST}/proxmox-backup.sock`。入口使用 `/app/proxmox-backup/`；管理员可查看本地 CLI 版本，不需要备份服务器地址或凭据。诊断报告的是 CLI 自报版本（例如 `4.0.11`），不展示 Debian 包的修订号（例如 `-1`）。诊断不等于已经验证备份服务器连接。
 
 本地测试使用回环 HTTP 和临时测试可执行文件，覆盖网关路由、身份头校验和探测结果。0.1.5 已在测试 NAS 验证管理员桌面入口、CLI 4.0.11 和 Socket `0600`，并完成真实 PBS 只读连接测试；伪造身份头等攻击场景的真机验收仍待单独执行。
 
@@ -101,3 +101,12 @@ Linux 上去掉 `--configuration-only`，同一浏览器脚本还会运行编辑
 整体验收只运行本机与 Linux CI、临时合成共享及模拟服务。最终测试 FPK 由官方 fnpack 生成并回读，随后对实际解包后端和构建页面再验收。不会自动升级 NAS、启用真实定时或发布到应用商店。
 
 具体测试数、最终包校验值、分层证据与生产缺项见 [0.2.0 首版整体验收](docs/first-version-integrated-acceptance.md)。
+
+
+### 任务工作区重设计（0.2.1）
+
+正式入口采用原 demo 的导航与任务列表，首页默认收起操作面板。新建/编辑按“来源 → PBS 目标 → 确认”组织；备份、快照查询使用单次凭据；新目录恢复分位置与确认两步。连接测试、CLI 状态和共享授权位于连接设置，运行记录位于所选任务详情。HTTP 不显示秘密输入，定时保持现有安全能力检查，不增加生产定时集成。
+
+已有任务的编辑、备份、快照查询、恢复和计划变更要求携带当前非秘密配置的 SHA-256 前提。网关拒绝缺少前提的旧页面，后端在执行锁内比对；配置已变时返回 409 / task_changed，不启动 CLI、不覆盖配置。升级后保留的旧浏览器页面须刷新。配置变化或共享授权撤回会清除旧面板/快照；载入任务的连接表单按配置版本重建并清空秘密。
+
+[已确认交互设计](docs/superpowers/specs/2026-12-06-ui-redesign-design.md) · [实施与验收](docs/ui-redesign-acceptance.md)。只改进现有能力的呈现，不解除 64 MiB / 4096 项、同文件系统恢复和生产定时未集成等边界。
