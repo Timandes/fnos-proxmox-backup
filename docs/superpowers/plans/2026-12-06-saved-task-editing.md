@@ -57,9 +57,11 @@ Files: `src/proxmox-backup-workflow.jsx`, UI tests and `scripts/check-proxmox-ba
 Files: `.github/workflows/ci.yml`, browser test tool lockfile, README and acceptance documentation.
 
 - [x] Add read-only Linux/Node22 push CI: dependency install, build, all tests, isolated browser workflow with locked Playwright/Chromium. No production credentials or FPK installation.
-- [ ] Run local build/full tests and independent review; use CI for Linux-only descriptor checks and the real built UI entry point.
-- [ ] Commit with an existing verified GitHub identity, push normally to the current branch, confirm remote SHA and CI result. Record anything not verified; no FPK is required for this code-only stage.
+- [x] Run local build/full tests and independent review; use CI for Linux-only descriptor checks and the real built UI entry point.
+- [x] Commit with an existing verified GitHub identity, push normally to the current branch, confirm remote SHA and CI result. Record anything not verified; no FPK is required for this code-only stage.
 
 ## Local verification before push
 
 Update, gateway and editor regressions failed before implementation and pass afterward. The built HTTPS page passes create/reload/invalid edit/cancel/save with empty credential inputs and browser storage. Independent review identified stale snapshot/draft selection after another tab changed scope; the two-tab regression failed before the fix and passed after configuration-aware refresh invalidation. Linux-only file execution is verified by the push CI full browser mode; macOS uses explicit configuration-only mode. No real device or FPK deployment is part of this stage.
+
+Code commit `645ad3510a5a3e40e61d1b94b3b339f9215f462c` was normally pushed and matched the remote branch SHA. [Push CI run](https://github.com/Timandes/fnos-proxmox-backup/actions/runs/47636983344) passed: 66 tests passed, 1 non-Linux check skipped, 0 failures; the full built HTTPS browser flow also passed. See `../../saved-task-editing-acceptance.md` for limits and local results.
