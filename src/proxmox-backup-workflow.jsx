@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {credentialOperation, workflowMessage, workflowRequest, workflowState} from './proxmox-backup-workflow-api.mjs';
 import './proxmox-backup-workflow.css';
+import {TaskAutomation} from './proxmox-backup-automation.jsx';
 
 function RunTime({value}) {
   const date = new Date(value);
@@ -225,7 +226,7 @@ export function ManualWorkflow({secure}) {
     <div className="pb-workflow-notice">
       <p>备份输入和恢复发布单次最多 64 MiB、4096 个文件条目；拒绝符号链接、硬链接和特殊文件。恢复暂存有运行时监测，但不是硬磁盘配额；超限终止，不发布恢复目录。</p>
       <p>恢复通过原子操作发布到尚不存在的新目录，失败不覆盖原有目录。当前测试版仅支持恢复到与应用数据目录同一文件系统的共享。</p>
-      <p>使用 TLS 传输；本阶段未启用客户端加密。凭据仅用于单次操作，提交后立即清空，不保存在浏览器中。</p>
+      <p>使用 TLS 传输；本阶段未启用备份客户端加密。手动凭据仅用于单次操作，提交后立即清空，不保存在浏览器中。定时专用 Token 须另行明确配置；安全服务不可用时拒绝启用。</p>
     </div>
     <div className="pb-workflow-toolbar"><button type="button" onClick={refreshClicked} disabled={loading || !!busy}>刷新共享与任务</button></div>
     <p role="status" className="pb-workflow-status">{status}</p>
@@ -245,6 +246,7 @@ export function ManualWorkflow({secure}) {
         <p>来源：{shares.find(share => share.id === task.shareId)?.label ?? '共享授权不可用'} / {task.source || '（根目录）'}</p>
         <p>连接：{task.connection.host}:{task.connection.port} · {task.connection.datastore} · 命名空间：{task.connection.namespace || '根命名空间'}</p>
         <RunSummary task={task} />
+        <TaskAutomation task={task} disabled={disabled} secure={secure} onRefresh={refresh} />
         {secure && !editing && <button type="button" disabled={disabled} onClick={() => setEditing(true)}>编辑任务</button>}
         {secure && editing && <TaskEditor task={task} shares={shares} disabled={disabled} onSave={saveEdit} onCancel={() => {setEditing(false);setStatus('已取消修改。');}} />}
         {secure && !editing && <div className="pb-operation-grid">

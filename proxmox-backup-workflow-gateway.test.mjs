@@ -62,3 +62,17 @@ test('editing saved tasks requires administrator HTTPS JSON and rejects scope or
   assert.equal(rows.length,1);assert.equal(rows[0].name,'Edited task');
   assert(!(await readFile(join(stateDir,'tasks.json'),'utf8')).includes('synthetic-never-store'));
 });
+
+test('schedule and history endpoints remain administrator-only and reject unsafe setup',async(t)=>{
+  const {call}=await fixture(t);
+  const made=await call('/tasks','POST',{name:'Daily',shareId:'share-test',source:'',connection},{...admin,...origin});
+  const id=JSON.parse(made.body).task.id;
+  assert.equal((await call('/scheduling','GET',undefined,{})).status,401);
+  const capability=await call('/scheduling');assert.equal(capability.status,200);assert.equal(JSON.parse(capability.body).available,false);
+  assert.deepEqual(JSON.parse((await call('/tasks/'+id+'/runs')).body),{runs:[]});
+  const path='/tasks/'+id+'/schedule',body={enabled:true,time:'02:00',timeZone:'UTC',secret:'synthetic'};
+  assert.equal((await call(path,'POST',body,admin)).status,403);
+  assert.equal((await call(path,'POST',body,{...admin,...origin,'x-trim-isadmin':'false'})).status,403);
+  const prerequisite=await call(path,'POST',body,{...admin,...origin});assert.equal(prerequisite.status,409);assert.deepEqual(JSON.parse(prerequisite.body),{error:'manual_backup_required'});
+  assert.equal((await call(path,'POST',{enabled:false},{...admin,...origin})).status,200);
+});

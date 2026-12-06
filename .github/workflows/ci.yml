@@ -13,7 +13,7 @@ jobs:
   test:
     name: Linux / Node 22
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -37,3 +37,35 @@ jobs:
         env:
           PB_PLAYWRIGHT_MODULE: ${{ github.workspace }}/scripts/browser-tools/node_modules/playwright
         run: node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE"
+      - name: Verify official isolated Linux fnpack
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PB_FNPACK_URL: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+          PB_FNPACK_SHA256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
+        run: |
+          PB_FNPACK="$RUNNER_TEMP/pb-fnpack-1.3.4-linux-amd64"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --silent --show-error "$PB_FNPACK_URL" --output "$PB_FNPACK"
+          printf '%s  %s\n' "$PB_FNPACK_SHA256" "$PB_FNPACK" | sha256sum --check --strict
+          chmod 0700 "$PB_FNPACK"
+      - name: Build one unsigned test FPK with official fnpack
+        if: github.event_name == 'workflow_dispatch'
+        run: bash scripts/build-proxmox-backup-fpk.sh "$RUNNER_TEMP/pb-fnpack-1.3.4-linux-amd64" "$RUNNER_TEMP/pb-test-fpk"
+      - name: Accept the actual extracted test FPK
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PB_PLAYWRIGHT_MODULE: ${{ github.workspace }}/scripts/browser-tools/node_modules/playwright
+        run: |
+          PB_PACKAGES=("$RUNNER_TEMP/pb-test-fpk/"*.fpk)
+          [[ ${#PB_PACKAGES[@]} == 1 && -f "${PB_PACKAGES[0]}" ]]
+          bash scripts/check-integrated-fpk.sh "${PB_PACKAGES[0]}"
+          (cd "$RUNNER_TEMP/pb-test-fpk" && sha256sum --check --strict ./*.sha256)
+      - name: Upload accepted test artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pb-first-version-test-fpk
+          path: |
+            ${{ runner.temp }}/pb-test-fpk/*.fpk
+            ${{ runner.temp }}/pb-test-fpk/*.sha256
+          if-no-files-found: error
+          retention-days: 7

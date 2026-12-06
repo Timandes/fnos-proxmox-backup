@@ -1,15 +1,67 @@
 #!/usr/bin/env python3
-"""Read back the actual archive; never extract or execute its files."""
+"""Read back an FPK and optionally extract its validated app to a new directory."""
 import argparse
 import io
 import json
+import os
+import shutil
 import tarfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+
+if not __debug__:
+    raise SystemExit("FPK checks require Python assertions; disable Python optimization.")
 
 parser = argparse.ArgumentParser()
 parser.add_argument("package")
 parser.add_argument("--signed", action="store_true")
+parser.add_argument("--extract-app", metavar="NEW_DIRECTORY")
 args = parser.parse_args()
+
+def normalized(name):
+    assert isinstance(name, str) and name and "\\" not in name
+    assert not any(ord(c) < 32 or ord(c) == 127 for c in name), "control character in archive path"
+    path = PurePosixPath(name)
+    assert not path.is_absolute() and ".." not in path.parts, "unsafe archive path"
+    return str(path)
+
+def validate(archive):
+    names = set()
+    size = 0
+    for count, member in enumerate(archive, start=1):
+        assert count <= 25000, "too many archive members"
+        name = normalized(member.name)
+        assert name not in names, "duplicate archive member"
+        assert member.isdir() or member.isreg(), "archive links and special files are forbidden"
+        assert member.size >= 0 and member.size <= 64 * 1024 * 1024, "oversized archive member"
+        size += member.size
+        assert size <= 256 * 1024 * 1024, "oversized archive"
+        assert member.mode & 0o7000 == 0, "special permission bits are forbidden"
+        assert name != "." or member.isdir(), "archive root must be a directory"
+        names.add(name)
+    files = {normalized(m.name) for m in archive.getmembers() if m.isreg()}
+    for name in names:
+        assert not any(str(parent) in files for parent in PurePosixPath(name).parents), "file used as parent"
+
+def extract_app(archive, directory):
+    destination = Path(directory)
+    destination.mkdir(mode=0o700)
+    try:
+        for member in archive.getmembers():
+            name = normalized(member.name)
+            if name == ".":
+                continue
+            target = destination / name
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if member.isdir():
+                target.mkdir(mode=0o700, exist_ok=True)
+            else:
+                descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(descriptor, "wb") as output, archive.extractfile(member) as source:
+                    shutil.copyfileobj(source, output)
+                target.chmod(0o700 if member.mode & 0o111 else 0o600)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
 
 def read(archive, name):
     matches = [m for m in archive.getmembers() if m.name.removeprefix("./") == name]
@@ -17,6 +69,7 @@ def read(archive, name):
     return archive.extractfile(matches[0]).read()
 
 with tarfile.open(args.package, "r:*") as package:
+    validate(package)
     manifest = dict(tuple(part.strip() for part in line.split("=", 1)) for line in read(package, "manifest").decode().splitlines() if "=" in line)
     assert manifest["appname"] == "proxmox-backup"
     assert manifest["display_name"] == "Proxmox Backup"
@@ -40,6 +93,7 @@ with tarfile.open(args.package, "r:*") as package:
     else:
         assert not any(name.startswith("META-INF/") for name in member_names)
     with tarfile.open(fileobj=io.BytesIO(read(package, "app.tgz")), mode="r:*") as app:
+        validate(app)
         ui = json.loads(read(app, "ui/config"))[".url"][manifest["desktop_applaunchname"]]
         assert ui["gatewayPrefix"] == ui["url"] == "/app/proxmox-backup"
         assert ui["gatewaySocket"] == "proxmox-backup.sock"
@@ -49,7 +103,7 @@ with tarfile.open(args.package, "r:*") as package:
         assert b"Apache License" in read(app, "server/licenses/Apache-2.0.txt")
         read(app, "server/proxmox-backup-gateway.mjs")
         read(app, "server/proxmox-backup-connection.mjs")
-        for module in ("workflow", "files", "shares", "process"):
+        for module in ("workflow", "files", "shares", "process", "history", "errors", "schedule", "credentials"):
             read(app, f"server/proxmox-backup-{module}.mjs")
         helper = read(app, "server/bin/pb-publish")
         assert helper[:4] == b"\x7fELF" and helper[18:20] == b"\x3e\x00", "publish helper must be Linux x86-64"
@@ -63,4 +117,6 @@ with tarfile.open(args.package, "r:*") as package:
         names = {m.name.removeprefix("./") for m in app}
         assert not any(PurePosixPath(n).name in {"proxmox-backup-client", "proxmox-backup-server.mjs", "vite", ".DS_Store", "developer.key"} for n in names)
         assert any(b"CLI \xe7\x89\x88\xe6\x9c\xac\xe6\x8e\xa2\xe6\xb5\x8b" in read(app, n) for n in names if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
+        if args.extract_app:
+            extract_app(app, args.extract_app)
 print("FPK readback OK")

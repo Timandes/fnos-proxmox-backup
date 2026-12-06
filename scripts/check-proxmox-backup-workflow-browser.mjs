@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod,realpath} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {createServer as http} from 'node:http';
 import {createServer as https} from 'node:https';
@@ -22,6 +22,7 @@ if(!configurationOnly)await access(join(extracted, 'bin', 'pb-publish'), constan
 });
 const {chromium} = createRequire(import.meta.url)(process.env.PB_PLAYWRIGHT_MODULE || 'playwright');
 const {createGatewayApp} = await import(pathToFileURL(join(extracted, 'proxmox-backup-gateway.mjs')));
+const {createCredentialVault}=await import(pathToFileURL(join(extracted,'proxmox-backup-credentials.mjs')));
 const scratch = await mkdtemp(join(tmpdir(), 'pb-workflow-browser-'));
 const protectedParent = join(scratch, 'search-only');
 const servers = [];
@@ -142,7 +143,9 @@ if(args[0]==='backup'){
   execFileSync('openssl',['req','-new','-newkey','rsa:2048','-x509','-nodes','-days','1',
     '-subj','/CN=localhost','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
   const [cert,key] = await Promise.all([readFile(certPath),readFile(keyPath)]);
-  const app = createGatewayApp({cliPath,stateDir,shares,operationTimeout:10000});
+  let simulatedNow=Date.UTC(2030,0,1);
+  const credentials=createCredentialVault({stateDir:join(await realpath(scratch),'synthetic-vault'),keyProvider:async()=>Buffer.alloc(32,11),verifyTokenScope:async({binding})=>binding.connection.namespace==='browser/edited'});
+  let app = createGatewayApp({cliPath,stateDir,shares,operationTimeout:10000,clock:()=>simulatedNow,credentials,authorizeScheduled:async uid=>uid===1001});
   const base = '/app/proxmox-backup/';
   function handler(req,res) {
     // This local fixture alone models the identity injected by fnOS's trusted gateway.
@@ -168,6 +171,7 @@ if(args[0]==='backup'){
   page.on('pageerror',error=>messages.push(String(error)));
   const operationChecks = [];
   let expectedCredential = secret;
+  let scheduleCredentialCleared=false;
   const labels = {backup:'备份凭据（Token 密钥）',snapshots:'快照凭据（Token 密钥）',restore:'恢复凭据（Token 密钥）'};
   let externalRequests = 0;
   await context.route('**/*',async route=>{
@@ -175,6 +179,10 @@ if(args[0]==='backup'){
     const url=new URL(request.url());
     if (![httpOrigin,httpsOrigin].includes(url.origin)) { externalRequests++; return route.abort(); }
     const match=url.pathname.match(/^\/app\/proxmox-backup\/api\/tasks\/[^/]+\/(backup|snapshots|restore)$/);
+    if(url.pathname.endsWith('/schedule')&&request.method()==='POST'&&request.postDataJSON().enabled===true){
+      scheduleCredentialCleared=await page.getByLabel('定时专用 Token 密钥',{exact:true}).inputValue()==='';
+      assert.equal(request.postDataJSON().secret,secret);
+    }
     if (match && request.method()==='POST') {
       const kind=match[1];
       operationChecks.push({
@@ -370,6 +378,43 @@ if(args[0]==='backup'){
   const storedTasks=JSON.parse(persisted);
   assert.equal(storedTasks[0].state,'failed');
   assert.equal(storedTasks[0].lastRun.detail,'cli_failed');
+
+  // Explicit opt-in uses a synthetic, independently held key and authoritative
+  // fixture verifier. The packaged production server supplies neither adapter.
+  await page.getByLabel('定时时间',{exact:true}).fill('00:01');
+  await page.getByLabel('定时时区',{exact:true}).fill('UTC');
+  await page.getByLabel('定时专用 Token 密钥',{exact:true}).fill(secret);
+  const [scheduled]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id+'/schedule'&&r.request().method()==='POST'),
+    page.getByRole('button',{name:'启用定时',exact:true}).click(),
+  ]);
+  assert.equal(scheduled.status(),200);assert(scheduleCredentialCleared);
+  assert.equal((await scheduled.json()).task.schedule.nextRunAt,'2030-01-01T00:01:00.000Z');
+  await page.getByText('每日定时已启用。',{exact:true}).waitFor();
+  simulatedNow+=60000;
+  await app.locals.workflow.tick();
+  await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();
+  await page.getByText('已刷新共享授权与任务状态。',{exact:true}).waitFor();
+  const scheduledRuns=await app.locals.workflow.runs(task.id);
+  assert(scheduledRuns.some(r=>r.trigger==='schedule'&&r.state==='succeeded'));
+  await page.locator('.pb-run-history').getByText(/备份 ·.*定时/).waitFor();
+  const scheduledSnapshots=await operate('snapshots','读取任务快照');
+  await page.getByLabel('任务快照',{exact:true}).selectOption(scheduledSnapshots.result.snapshots[0].snapshot);
+  await page.getByLabel('快照归档',{exact:true}).selectOption('data.pxar');
+  await page.getByLabel('恢复目标共享',{exact:true}).selectOption('synthetic-target');
+  await page.getByLabel('新目录相对路径',{exact:true}).fill('verified-scheduled-copy');
+  const scheduledRestore=await operate('restore','恢复到新目录');
+  assert.equal(scheduledRestore.response.status(),200);
+  for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-scheduled-copy',name))),expectedHashes[name]);
+  const [disabledSchedule]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id+'/schedule'&&r.request().method()==='POST'),
+    page.getByRole('button',{name:'关闭定时',exact:true}).click(),
+  ]);
+  assert.equal(disabledSchedule.status(),200);
+  await page.getByText('每日定时已关闭。',{exact:true}).waitFor();
+  assert(!(await readFile(join(stateDir,'runs.json'),'utf8')).includes(secret));
+  assert(!(await readFile(join(stateDir,'tasks.json'),'utf8')).includes(secret));
+  await noLeaks();
   const audit=await readFile(join(store,'audit.jsonl'),'utf8');
   assert(!audit.includes(secret)&&!audit.includes(wrongSecret));
   const calls=audit.trim().split('\n').map(line=>JSON.parse(line));
@@ -377,9 +422,18 @@ if(args[0]==='backup'){
   assert(calls.some(call=>call.kind==='backup'&&call.authorized===false));
   assert(calls.filter(call=>call.kind!=='version').every(call=>call.credentialFD===3));
   assert(aclCalls>=6,'File operations must consult the fixture share ACL.');
-  assert.equal(operationChecks.length,6);
+  assert.equal(operationChecks.length,8);
   assert.equal(process.umask(),0o177);
-  console.log('Workflow browser OK: built HTTPS UI/gateway/workflow; saved task create/reload/edit/cancel; edited source and namespace used for backup; two synthetic file SHA-256 roundtrip; existing-target rejection; CLI credential failure safely recorded; FD 3 only; empty browser storage; HTTP forms blocked.');
+  // Reopen the same saved tasks with the exact production defaults: no key,
+  // no authoritative scope adapter and no current-role adapter are supplied.
+  app=createGatewayApp({cliPath,stateDir,shares,operationTimeout:10000});
+  await page.reload();
+  await page.getByText('安全凭据服务或权限核验不可用，定时执行保持关闭。',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('form',{name:'启用每日定时',exact:true}).count(),0);
+  assert.equal((await app.locals.workflow.scheduling()).available,false);
+  assert(await page.getByRole('button',{name:'立即备份',exact:true}).isVisible());
+  await noLeaks();
+  console.log('Workflow browser OK: built HTTPS UI/gateway/workflow; persisted edit and two-tab invalidation; manual and simulated-time scheduled backup/snapshots/restore with per-file SHA-256; explicit schedule enable/disable; durable history; failure redaction; FD 3; empty browser storage; HTTP forms blocked.');
   console.log('Synthetic restored SHA-256: '+JSON.stringify(expectedHashes));
   }
 } catch (error) {

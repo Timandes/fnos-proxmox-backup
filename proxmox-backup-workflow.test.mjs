@@ -11,7 +11,7 @@ const connection = {host:'backup.example.com',port:8007,datastore:'example',name
 const secret = 'synthetic-one-operation-secret';
 const linux = {skip:process.platform !== 'linux' ? 'Descriptor-anchored workflow requires Linux.' : false};
 
-async function fixture(t) {
+async function fixture(t,options={}) {
   const dir = await mkdtemp(join(tmpdir(),'pb-workflow-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const root=join(dir,'share'), store=join(dir,'synthetic-pbs'), stateDir=join(dir,'state');
@@ -72,7 +72,7 @@ if(a[0]==='backup'){
  cpSync(join(store,row['backup-id'],'files'),a[3],{recursive:true});
 } else {process.exit(9);}
 `,{mode:0o700});
-  const workflow=createWorkflow({stateDir,cliPath,shares,ensureCli:async()=>true,timeout:5000});
+  const workflow=createWorkflow({stateDir,cliPath,shares,ensureCli:async()=>true,timeout:5000,...options});
   return {dir,root,store,stateDir,workflow,shares,cliPath,revoke:()=>{allowed=false;},denyWrite:()=>{writable=false;}};
 }
 
@@ -84,6 +84,62 @@ test('task persistence never stores credentials and missing workflow configurati
   assert(!stored.includes(secret)); assert(!stored.includes('"secret"'));
   await assert.rejects(f.workflow.create(1000,{name:'Bad',shareId:'share-test',source:'',connection:{...connection,secret}}),{code:'invalid_connection'});
   await assert.rejects(createWorkflow({cliPath:f.cliPath,shares:f.shares}).list(),{code:'workflow_unavailable'});
+});
+
+test('daily schedules default off and production refuses unsafe credential setup',async(t)=>{
+  const f=await fixture(t);
+  const task=await f.workflow.create(1000,{name:'Off by default',shareId:'share-test',source:'',connection});
+  assert.deepEqual(task.schedule,{enabled:false});
+  assert.equal((await f.workflow.scheduling()).available,false);
+  await assert.rejects(f.workflow.configureSchedule(1000,task.id,{enabled:true,time:'02:00',timeZone:'UTC',secret}),{code:'manual_backup_required'});
+  assert.deepEqual(await f.workflow.runs(task.id),[]);
+  await f.workflow.configureSchedule(1000,task.id,{enabled:false});
+  assert.deepEqual((await f.workflow.list())[0].schedule,{enabled:false});
+});
+
+test('stored schedule metadata cannot coerce nonbooleans or bypass the manual-success binding',async(t)=>{
+  const f=await fixture(t);
+  await f.workflow.create(1000,{name:'Stored data validation',shareId:'share-test',source:'',connection});
+  const file=join(f.stateDir,'tasks.json'),original=JSON.parse(await readFile(file,'utf8'));
+  for(const schedule of [{enabled:'false',time:'02:00',timeZone:'UTC',ownerUid:1000,nextRunAt:'2030-01-01T02:00:00.000Z'},{enabled:false,secret:'not allowed'},{enabled:true,time:'02:00',timeZone:'UTC',ownerUid:1000,nextRunAt:2030},{enabled:true,time:'02:00',timeZone:'UTC',ownerUid:1000,nextRunAt:'2030-01-01T02:00:00.000Z'}]){
+    await writeFile(file,JSON.stringify([{...original[0],schedule}]));
+    const reopened=createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares});
+    await assert.rejects(reopened.list(),{code:'storage_unavailable'});
+  }
+});
+
+test('manual and simulated-time scheduled backups share history and recheck credentials and authorization',linux,async(t)=>{
+  const {createCredentialVault}=await import('./proxmox-backup-credentials.mjs');
+  let now=Date.UTC(2030,0,1),admin=true,scope=true;
+  const f=await fixture(t);
+  await writeFile(join(f.root,'file.txt'),'scheduled synthetic');
+  const credentials=createCredentialVault({stateDir:join(f.dir,'vault'),keyProvider:async()=>Buffer.alloc(32,7),verifyTokenScope:async()=>scope});
+  const make=()=>createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares,ensureCli:async()=>true,clock:()=>now,credentials,authorizeScheduled:async()=>admin});
+  const workflow=make();
+  const task=await workflow.create(1000,{name:'Daily',shareId:'share-test',source:'',connection});
+  await workflow.backup(1000,task.id,{secret});
+  const enabled=await workflow.configureSchedule(1000,task.id,{enabled:true,time:'00:01',timeZone:'UTC',secret});
+  assert.equal(enabled.schedule.nextRunAt,'2030-01-01T00:01:00.000Z');
+  await workflow.tick();assert.equal((await workflow.runs(task.id)).length,1);
+  now+=60000;await workflow.tick();
+  const rows=await workflow.runs(task.id);
+  assert.equal(rows.length,2);assert.equal(rows[0].trigger,'schedule');assert.equal(rows[0].state,'succeeded');
+  assert.equal(rows[1].trigger,'manual');
+  assert(!JSON.stringify(await workflow.list()).includes(secret));
+  assert(!(await readFile(join(f.stateDir,'runs.json'),'utf8')).includes(secret));
+  now+=86400000;admin=false;await workflow.tick();
+  assert.equal((await workflow.runs(task.id))[0].detail,'authorization_required');
+  assert.equal((await workflow.list())[0].schedule.enabled,false);
+  admin=true;
+  await workflow.configureSchedule(1000,task.id,{enabled:true,time:'00:02',timeZone:'UTC',secret});
+  now+=5*60000;
+  const restarted=make();await restarted.tick();
+  assert.equal((await restarted.runs(task.id))[0].detail,'schedule_missed');
+  assert.equal((await restarted.list())[0].schedule.nextRunAt,'2030-01-03T00:02:00.000Z');
+  scope=false;
+  now=Date.UTC(2030,0,3,0,2);await restarted.tick();
+  assert.equal((await restarted.list())[0].schedule.enabled,false);
+  assert.equal((await restarted.runs(task.id))[0].detail,'token_scope_unverified');
 });
 
 test('two synthetic files complete backup, scoped snapshot and new-directory restore with equal SHA-256',linux,async(t)=>{
@@ -109,13 +165,13 @@ test('existing saved tasks can be edited and reloaded without changing identity 
   const f=await fixture(t);
   const original=await f.workflow.create(1000,{name:'Original',shareId:'share-test',source:'',connection});
   const legacy=JSON.parse(await readFile(join(f.stateDir,'tasks.json'),'utf8'));
-  legacy[0].state='succeeded';legacy[0].lastRun={id:'old-run',kind:'backup',state:'succeeded',startedAt:'2026-01-01T00:00:00Z'};
+  legacy[0].state='succeeded';legacy[0].lastRun={id:'11111111-1111-4111-8111-111111111111',kind:'backup',state:'succeeded',startedAt:'2026-01-01T00:00:00Z',finishedAt:'2026-01-01T00:00:01Z'};
   await writeFile(join(f.stateDir,'tasks.json'),JSON.stringify(legacy));
   const loaded=createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares,ensureCli:async()=>true});
   const body={name:'Renamed',shareId:'share-test',source:'',connection};
   const renamed=await loaded.update(1000,original.id,body);
   assert.equal(renamed.id,original.id);assert.equal(renamed.backupId,original.backupId);
-  assert.equal(renamed.state,'succeeded');assert.equal(renamed.lastRun.id,'old-run');
+  assert.equal(renamed.state,'succeeded');assert.equal(renamed.lastRun.id,'11111111-1111-4111-8111-111111111111');
   const changed=await loaded.update(1000,original.id,{...body,source:'new-source',connection:{...connection,namespace:'new/scope'}});
   assert.equal(changed.state,'idle');assert.equal(changed.lastRun,undefined);
   assert.equal(changed.source,'new-source');assert.equal(changed.connection.namespace,'new/scope');

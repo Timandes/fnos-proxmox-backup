@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {mkdtemp,readFile,rm,mkdir,readdir,access} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const checker=fileURLToPath(new URL('./check-proxmox-backup-fpk.py',import.meta.url));
+const fixtureBuilder=String.raw`
+import io,json,sys,tarfile
+from pathlib import Path
+out=Path(sys.argv[1]);option=json.loads(sys.argv[2])
+def regular(name,data,mode=0o600):
+ if isinstance(data,str):data=data.encode()
+ return (name,data,mode,tarfile.REGTYPE,'')
+def pack(members):
+ out=io.BytesIO()
+ with tarfile.open(fileobj=out,mode='w:gz') as tar:
+  for name,data,mode,kind,link in members:
+   info=tarfile.TarInfo(name);info.size=len(data);info.mode=mode;info.type=kind;info.linkname=link
+   tar.addfile(info,io.BytesIO(data))
+ return out.getvalue()
+elf=bytearray(20);elf[:4]=b'\x7fELF';elf[18:20]=b'\x3e\x00'
+app=[regular('ui/config',json.dumps({'.url':{'proxmox-backup.main':{'gatewayPrefix':'/app/proxmox-backup','url':'/app/proxmox-backup','gatewaySocket':'proxmox-backup.sock','allUsers':False}}})),regular('server/licenses/Apache-2.0.txt','Apache License'),regular('server/dist-fnos/index.html','<main>fixture</main>'),regular('server/dist-fnos/assets/index.js','测试连接 CLI 版本探测'),regular('server/node_modules/express/package.json','{"name":"express"}')]
+for size in (64,256):app.append(regular('ui/images/icon_'+str(size)+'.png',b'\x89PNG\r\n\x1a\n'))
+for name in ('gateway','connection','workflow','files','shares','process','history','errors','schedule','credentials'):
+ if name!=option.get('missing'):app.append(regular('server/proxmox-backup-'+name+'.mjs','export const fixture=true;'))
+for name in ('pb-cli','pb-publish'):app.append(regular('server/bin/'+name,bytes(elf),0o700))
+if option.get('bad_app'):
+ name,kind=option['bad_app'];app.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
+manifest='appname=proxmox-backup\nversion=0.2.0\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
+outer=[regular('manifest',manifest),regular('config/privilege','{"defaults":{"run-as":"package"}}'),regular('config/resource',json.dumps({'data-share':{'shares':[{'name':'proxmox-backup/test-data'}]},'api-scope':['trim.file.sharedAccess','trim.file.userAcl']})),regular('cmd/main','#!/bin/sh\n',0o700),regular('ICON.PNG',b'\x89PNG\r\n\x1a\n'),regular('ICON_256.PNG',b'\x89PNG\r\n\x1a\n'),regular('app.tgz',pack(app))]
+if option.get('bad_outer'):
+ name,kind=option['bad_outer'];outer.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
+out.write_bytes(pack(outer))
+`;
+async function fixture(t,options={}){
+  const root=await mkdtemp(join(tmpdir(),'pb-fpk-check-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const fpk=join(root,'synthetic.fpk');execFileSync('python3',['-c',fixtureBuilder,fpk,JSON.stringify(options)]);
+  return {root,fpk};
+}
+const check=(fpk,...args)=>spawnSync('python3',[checker,fpk,...args],{encoding:'utf8'});
+
+test('reads back the complete production module set and safely extracts it for execution',async t=>{
+  const {root,fpk}=await fixture(t),destination=join(root,'app');
+  const result=check(fpk,'--extract-app',destination);assert.equal(result.status,0,result.stderr);
+  assert.equal(await readFile(join(destination,'server/proxmox-backup-history.mjs'),'utf8'),'export const fixture=true;');
+  assert.equal(await readFile(join(destination,'server/dist-fnos/index.html'),'utf8'),'<main>fixture</main>');
+});
+
+test('rejects a package missing any new production backend module',async t=>{
+  for(const missing of ['history','errors','schedule','credentials']){
+    const {fpk}=await fixture(t,{missing});assert.notEqual(check(fpk).status,0,missing+' is required');
+  }
+});
+
+test('rejects unsafe outer tar paths, duplicate entries and nonregular files',async t=>{
+  for(const bad_outer of [['../outside','file'],['/absolute','file'],['a/../outside','file'],['./manifest','file'],['link','symlink'],['link','hardlink'],['pipe','fifo']]){
+    const {fpk}=await fixture(t,{bad_outer});assert.notEqual(check(fpk).status,0,JSON.stringify(bad_outer));
+  }
+});
+
+test('validates all nested members before creating an extraction directory',async t=>{
+  for(const bad_app of [['../outside','file'],['/absolute','file'],['a/../outside','file'],['./server/proxmox-backup-gateway.mjs','file'],['server/link','symlink'],['server/link','hardlink'],['server/pipe','fifo']]){
+    const {root,fpk}=await fixture(t,{bad_app}),destination=join(root,'app');
+    assert.notEqual(check(fpk,'--extract-app',destination).status,0,JSON.stringify(bad_app));
+    await assert.rejects(access(destination),{code:'ENOENT'});assert.deepEqual(await readdir(root),['synthetic.fpk']);
+  }
+});
+
+test('refuses extraction into an existing directory',async t=>{
+  const {root,fpk}=await fixture(t),destination=join(root,'app');await mkdir(destination);
+  assert.notEqual(check(fpk,'--extract-app',destination).status,0);assert.deepEqual(await readdir(destination),[]);
+});
+
+test('cannot silently disable archive safety checks with Python optimization',async t=>{
+  const {root,fpk}=await fixture(t,{bad_app:['../outside','file']}),destination=join(root,'app');
+  const result=spawnSync('python3',[checker,fpk,'--extract-app',destination],{encoding:'utf8',env:{...process.env,PYTHONOPTIMIZE:'1'}});
+  assert.notEqual(result.status,0);await assert.rejects(access(destination),{code:'ENOENT'});await assert.rejects(access(join(root,'outside')),{code:'ENOENT'});
+});

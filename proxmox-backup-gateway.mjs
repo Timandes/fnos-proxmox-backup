@@ -57,7 +57,7 @@ function localVersion(cliPath, timeout) {
   });
 }
 
-export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDir, shares = createShareProvider(), operationTimeout = 600000} = {}) {
+export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDir, shares = createShareProvider(), operationTimeout = 600000,credentials,clock,authorizeScheduled} = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.enable('case sensitive routing');
@@ -102,8 +102,9 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
     },
     (err, _req, res, _next) => res.status(err.status === 413 ? 413 : 400).json({error: 'invalid_connection'})
   );
-  const workflow = createWorkflow({cliPath, stateDir, shares, timeout: operationTimeout,
+  const workflow = createWorkflow({cliPath, stateDir, shares, timeout: operationTimeout,credentials,clock,authorizeScheduled,
     ensureCli: async () => (await localVersion(cliPath, timeout)).state === 'ready'});
+  app.locals.workflow=workflow;
   const errors = new Map([
     ['invalid_task',400],['invalid_connection',400],['invalid_path',400],['unsafe_path',400],
     ['snapshot_not_allowed',400],['archive_not_allowed',400],['task_not_found',404],
@@ -112,6 +113,8 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
     ['operation_busy',409],['target_exists',409],['filesystem_denied',403],['size_limit',413],
     ['operation_interrupted',409],['storage_unavailable',503],
     ['cross_filesystem',409],
+    ['invalid_schedule',400],['manual_backup_required',409],['credential_unavailable',503],['token_scope_unverified',403],
+    ['cli_auth_failed',502],['cli_permission_denied',502],['cli_tls_failed',502],['cli_connect_failed',502],
   ]);
   const action = fn => async (req,res) => {
     const controller = new AbortController();
@@ -134,6 +137,9 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   ];
   app.get(PB_PREFIX+'/api/shares',action(async(_req,uid)=>({body:{shares:(await shares.list(uid)).map(({id,label,readable,writable})=>({id,label,readable,writable}))}})));
   app.get(PB_PREFIX+'/api/tasks',action(async()=>({body:{tasks:await workflow.list()}})));
+  app.get(PB_PREFIX+'/api/scheduling',action(async()=>({body:await workflow.scheduling()})));
+  app.get(PB_PREFIX+'/api/tasks/:id/runs',action(async(req)=>({body:{runs:await workflow.runs(req.params.id)}})));
+  app.post(PB_PREFIX+'/api/tasks/:id/schedule',...json,action(async(req,uid)=>({body:{task:await workflow.configureSchedule(uid,req.params.id,req.body)}})));
   app.post(PB_PREFIX+'/api/tasks',...json,action(async(req,uid)=>({status:201,body:{task:await workflow.create(uid,req.body)}})));
   app.post(PB_PREFIX+'/api/tasks/:id',...json,action(async(req,uid)=>({body:{task:await workflow.update(uid,req.params.id,req.body)}})));
   for (const kind of ['backup','snapshots','restore']) {
@@ -155,12 +161,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     // Default private until gateway-account access is verified on fnOS; never listen on TCP.
     process.umask(0o177);
-    const server = createGatewayApp({stateDir:process.env.TRIM_PKGVAR ? join(process.env.TRIM_PKGVAR,'workflow') : undefined}).listen(join(target, PB_SOCKET_NAME), (error) => {
+    const app=createGatewayApp({stateDir:process.env.TRIM_PKGVAR ? join(process.env.TRIM_PKGVAR,'workflow') : undefined});
+    const timer=setInterval(()=>app.locals.workflow.tick().catch(()=>{}),10000);
+    timer.unref();
+    const server = app.listen(join(target, PB_SOCKET_NAME), (error) => {
       if (error) {
         console.error('Unable to bind the private gateway socket: ' + (error.code || 'unknown'));
         process.exitCode = 1;
       }
     });
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {clearInterval(timer);app.locals.workflow.stop();server.close();});
   }
 }

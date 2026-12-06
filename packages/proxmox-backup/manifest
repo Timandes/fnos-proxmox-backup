@@ -1,5 +1,5 @@
 appname=proxmox-backup
-version=0.1.10
+version=0.2.0
 display_name=Proxmox Backup
 desc=Proxmox Backup 手动备份、任务快照与新目录恢复测试版
 maintainer=Timandes

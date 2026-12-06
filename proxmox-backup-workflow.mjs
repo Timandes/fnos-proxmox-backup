@@ -1,15 +1,23 @@
 import {spawnCli} from './proxmox-backup-process.mjs';
-import {randomUUID} from 'node:crypto';
-import {chmod,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile,lstat,opendir,statfs} from 'node:fs/promises';
+import {randomUUID,createHash} from 'node:crypto';
+import {chmod,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile,lstat,opendir,statfs,open} from 'node:fs/promises';
+import {constants} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join,relative} from 'node:path';
 import {parseConnection} from './proxmox-backup-connection.mjs';
 import {assertRelative,stageSource,publishRestore} from './proxmox-backup-files.mjs';
+import {createRunHistory,validateRun} from './proxmox-backup-history.mjs';
+import {classifyCliError,RUN_DETAILS,safeDetail} from './proxmox-backup-errors.mjs';
+import {parseSchedule,nextOccurrence,dueDecision} from './proxmox-backup-schedule.mjs';
+import {createCredentialVault} from './proxmox-backup-credentials.mjs';
 
 const fail=(code,status=400)=>{throw Object.assign(new Error(code),{code,status});};
 const uuid=/^[a-f0-9-]{36}$/;
 const states=new Set(['idle','running','succeeded','failed','interrupted']);
-const safeErrors=new Set(['invalid_task','invalid_connection','invalid_path','unsafe_path','snapshot_not_allowed','archive_not_allowed','task_not_found','authorization_required','authorization_unavailable','workflow_unavailable','platform_unsupported','cli_unavailable','cli_failed','cli_timeout','operation_busy','target_exists','filesystem_denied','size_limit','operation_interrupted','storage_unavailable','cross_filesystem']);
+const safeErrors=RUN_DETAILS;
+const configurationHash=task=>createHash('sha256').update(JSON.stringify([task.shareId,task.source,task.connection])).digest('hex');
+const binding=(task,ownerUid)=>({taskId:task.id,ownerUid,shareId:task.shareId,source:task.source,backupId:task.backupId,connection:task.connection});
+const calendarOf=schedule=>({enabled:schedule.enabled,time:schedule.time,timeZone:schedule.timeZone});
 const inputKeys=(body,keys)=>body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(key=>keys.includes(key));
 const inside=(root,path)=>{const p=relative(root,path);return p===''||!p.startsWith('..')&&!isAbsolute(p);};
 
@@ -59,12 +67,14 @@ async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPat
       child.once('error',()=>{code??='cli_failed';});
       child.stdout.on('data',data=>{bytes+=data.length;if(bytes>4*1024*1024)stop('size_limit');else if(json)chunks.push(data);});
       // Drain bounded diagnostics without retaining or returning arbitrary subprocess text.
-      let errBytes=0;child.stderr.on('data',data=>{errBytes+=data.length;if(errBytes>1024*1024)stop('cli_failed');});
+      let errBytes=0,diagnostic='';child.stderr.on('data',data=>{errBytes+=data.length;if(diagnostic.length<16384)diagnostic+=data.toString().slice(0,16384-diagnostic.length);if(errBytes>1024*1024)stop('cli_failed');});
       child.stdio[3].on('error',()=>{});child.stdio[3].end(settings.secret+'\n');
       child.once('close',async exit=>{
         clearTimeout(deadline);clearInterval(monitor);signal?.removeEventListener('abort',abort);
         await checking;
         if(!code&&exit===0&&monitorPath)try{await checkRestoreSize(monitorPath);}catch(error){code=safeErrors.has(error.code)?error.code:'cli_failed';}
+        if(!code&&exit!==0)code=classifyCliError(diagnostic);
+        diagnostic='';
         if(code||exit!==0)return reject(Object.assign(new Error(code??'cli_failed'),{code:code??'cli_failed',status:code==='cli_timeout'?504:code==='size_limit'?413:code==='unsafe_path'?400:code==='operation_interrupted'?409:502}));
         if(!json)return resolve();
         try{const value=JSON.parse(Buffer.concat(chunks));if(!Array.isArray(value))throw Error();resolve(value);}
@@ -74,24 +84,38 @@ async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPat
   }finally{await rm(home,{recursive:true,force:true});}
 }
 
-export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false,timeout=600000}={}){
-  let tasks,initializing,busy=false;
+export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false,timeout=600000,clock=()=>Date.now(),credentials,authorizeScheduled}={}){
+  let tasks,initializing,busy=false,ticking=false,stopped=false;
+  const history=createRunHistory({stateDir});
+  const controllers=new Set();
+  const pendingOccurrences=new Map();
+  const lifetime=new AbortController();
+  const stamp=()=>new Date(clock()).toISOString();
   const stateFile=stateDir&&join(stateDir,'tasks.json');
-  const boundedSignal=signal=>AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(timeout)]);
+  const boundedSignal=signal=>AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(timeout)]);
   const authorized=(uid,signal)=>(path,access)=>{
     if(signal.aborted)fail('operation_interrupted',409);
     return shares.authorize(uid,path,access);
   };
   async function save(nextTasks=tasks){
     const path=join(stateDir,'tasks-'+randomUUID()+'.tmp');
-    try{await writeFile(path,JSON.stringify(nextTasks),{mode:0o600,flag:'wx'});await chmod(path,0o600);await rename(path,stateFile);}
+    let handle;
+    try{
+      handle=await open(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+      await handle.chmod(0o600);await handle.writeFile(JSON.stringify(nextTasks));await handle.sync();await handle.close();handle=undefined;
+      await rename(path,stateFile);
+      const parent=await open(stateDir,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+      try{await parent.sync();}finally{await parent.close();}
+    }
     catch{await rm(path,{force:true}).catch(()=>{});fail('storage_unavailable',503);}
+    finally{await handle?.close().catch(()=>{});}
   }
   async function init(){
     if(!stateDir||!isAbsolute(stateDir))fail('workflow_unavailable',503);
     if(initializing)return initializing;
     initializing=(async()=>{
       await mkdir(stateDir,{recursive:true,mode:0o700});await chmod(stateDir,0o700);
+      credentials??=createCredentialVault({stateDir:join(await realpath(stateDir),'credentials')});
       try{tasks=JSON.parse(await readFile(stateFile,'utf8'));}
       catch(error){if(error.code==='ENOENT')tasks=[];else fail('storage_unavailable',503);}
       if(!Array.isArray(tasks)||tasks.length>1000)fail('storage_unavailable',503);
@@ -99,14 +123,37 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
         if(!uuid.test(task.id)||task.backupId!=='gui-'+task.id||task.archive!=='data.pxar'||!states.has(task.state))fail('storage_unavailable',503);
         const source=assertRelative(task.source,{allowEmpty:true});
         const connection=connectionMetadata(task.connection);
-        const lastRun=task.lastRun&&Object.fromEntries(Object.entries(task.lastRun).filter(([key])=>['id','kind','state','startedAt','finishedAt','detail','snapshot','archive','destination','shareId'].includes(key)));
-        return {id:task.id,name:task.name,shareId:task.shareId,source,connection,archive:'data.pxar',backupId:task.backupId,state:task.state,...(lastRun?{lastRun}:{})};
+        let lastRun;
+        if(task.lastRun&&typeof task.lastRun.id==='string'&&uuid.test(task.lastRun.id)){
+          try{
+            const projected=Object.fromEntries(Object.entries(task.lastRun).filter(([key])=>['id','kind','trigger','state','startedAt','finishedAt','detail','snapshot','archive','destination','shareId'].includes(key)));
+            const {taskId:ignored,...safe}=validateRun({...projected,taskId:task.id,trigger:projected.trigger??'manual'});lastRun=safe;
+          }catch{fail('storage_unavailable',503);}
+        }
+        const stored=task.schedule??{enabled:false};
+        if(!inputKeys(stored,['enabled','time','timeZone','ownerUid','nextRunAt'])||typeof stored.enabled!=='boolean'||!stored.enabled&&Object.keys(stored).some(key=>key!=='enabled'))fail('storage_unavailable',503);
+        let calendar;try{calendar=parseSchedule(stored.enabled?{enabled:true,time:stored.time,timeZone:stored.timeZone}:{enabled:false});}catch{fail('storage_unavailable',503);}
+        const schedule=calendar.enabled?{...calendar,ownerUid:task.schedule.ownerUid,nextRunAt:task.schedule.nextRunAt}:calendar;
+        if(calendar.enabled&&(!Number.isInteger(schedule.ownerUid)||schedule.ownerUid<0||schedule.ownerUid>0xfffffffe||typeof schedule.nextRunAt!=='string'||!Number.isFinite(Date.parse(schedule.nextRunAt))||new Date(schedule.nextRunAt).toISOString()!==schedule.nextRunAt))fail('storage_unavailable',503);
+        const result={id:task.id,name:task.name,shareId:task.shareId,source,connection,archive:'data.pxar',backupId:task.backupId,state:task.state,schedule,...(lastRun?{lastRun}:{})};
+        if(typeof task.manualBackupAt==='string'&&Number.isFinite(Date.parse(task.manualBackupAt))&&task.manualBackupFor===configurationHash(result))Object.assign(result,{manualBackupAt:task.manualBackupAt,manualBackupFor:task.manualBackupFor});
+        if(schedule.enabled&&!result.manualBackupAt)fail('storage_unavailable',503);
+        return result;
       });
       for(const task of tasks)if(task.state==='running'){
         task.state='interrupted';
-        task.lastRun={...task.lastRun,state:'interrupted',detail:'operation_interrupted',finishedAt:new Date().toISOString()};
+        task.lastRun={id:randomUUID(),kind:'backup',trigger:'manual',startedAt:stamp(),...task.lastRun,state:'interrupted',detail:'operation_interrupted',finishedAt:new Date(Math.max(clock(),Date.parse(task.lastRun?.startedAt)||0)).toISOString()};
       }
       await save();
+      for(const task of tasks){
+        if(task.lastRun&&uuid.test(task.lastRun.id))await history.upsert({...task.lastRun,taskId:task.id,trigger:task.lastRun.trigger??'manual'});
+        if(task.schedule.enabled&&(!(await credentials.capabilities()).available||typeof authorizeScheduled!=='function')){
+          await skipped(task,'credential_unavailable');task.schedule={enabled:false};await save();await credentials.remove(task.id).catch(()=>{});continue;
+        }
+        if(task.schedule.enabled&&Date.parse(task.schedule.nextRunAt)<clock()){
+          await skipped(task,'schedule_missed');task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());await save();
+        }
+      }
     })();
     return initializing;
   }
@@ -139,44 +186,132 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
     return result;
   }
   async function exclusive(fn){
-    await init();if(busy)fail('operation_busy',409);busy=true;
-    try{return await fn();}finally{busy=false;}
+    await init();if(stopped)fail('operation_interrupted',409);if(busy)fail('operation_busy',409);busy=true;
+    try{return await fn();}finally{
+      try{
+        let changed=false;
+        for(const [id,expected] of pendingOccurrences){
+          const task=tasks.find(item=>item.id===id);
+          if(task?.schedule.enabled&&task.schedule.nextRunAt===expected){task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());changed=true;}
+          pendingOccurrences.delete(id);
+        }
+        if(changed)await save();
+      }finally{busy=false;}
+    }
   }
-  async function perform(uid,id,kind,body,signal,action){
-    return exclusive(async()=>{
+  async function perform(uid,id,kind,body,signal,action,trigger='manual',locked=false){
+    const execute=async()=>{
       const task=find(id),credential=settings(task,body);
-      const run={id:randomUUID(),kind,state:'running',startedAt:new Date().toISOString()};
+      const run={id:randomUUID(),kind,trigger,state:'running',startedAt:stamp()};
+      await history.upsert({...run,taskId:task.id});
       task.state='running';task.lastRun=run;await save();
       try{
         // Re-query authorization before reading any share or contacting the repository.
         await shares.resolve(uid,task.shareId,'read');
         if(!await ensureCli())fail('cli_unavailable',503);
         Object.assign(run,await action(task,credential));run.state='succeeded';task.state='succeeded';
+        if(kind==='backup'&&trigger==='manual'){task.manualBackupAt=stamp();task.manualBackupFor=configurationHash(task);}
       }catch(error){
         run.state=error.code==='operation_interrupted'?'interrupted':'failed';task.state=run.state;
-        run.detail=safeErrors.has(error.code)?error.code:'cli_failed';run.finishedAt=new Date().toISOString();await save();
+        run.detail=safeDetail(error.code);run.finishedAt=stamp();await save();await history.upsert({...run,taskId:task.id});
         throw Object.assign(new Error(run.detail),{code:run.detail,status:error.status??502});
       }
-      run.finishedAt=new Date().toISOString();await save();return publicCopy(run);
-    });
+      run.finishedAt=stamp();await save();await history.upsert({...run,taskId:task.id});return publicCopy(run);
+    };
+    return locked?execute():exclusive(execute);
   }
-  return {
+  async function skipped(task,detail){
+    await history.upsert({taskId:task.id,id:randomUUID(),kind:'backup',trigger:'schedule',state:'skipped',detail,startedAt:stamp(),finishedAt:stamp()});
+  }
+  const api={
     async list(){await init();return publicCopy(tasks);},
+    async runs(id){await init();find(id);return history.list(id);},
+    async scheduling(){await init();const ready=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available:ready,reason:ready?undefined:'credential_unavailable'};},
+    async configureSchedule(uid,id,body){return exclusive(async()=>{
+      if(!inputKeys(body,['enabled','time','timeZone','secret']))fail('invalid_schedule');
+      const task=find(id);
+      const schedule=parseSchedule(body.enabled?{enabled:body.enabled,time:body.time,timeZone:body.timeZone}:{enabled:body.enabled});
+      if(!schedule.enabled){
+        if(Object.keys(body).some(key=>key!=='enabled'))fail('invalid_schedule');
+        const next={...task,schedule:{enabled:false}};
+        const nextTasks=tasks.map(item=>item.id===id?next:item);await save(nextTasks);tasks=nextTasks;
+        await credentials.remove(id);return publicCopy(next);
+      }
+      if(task.manualBackupFor!==configurationHash(task)||!task.manualBackupAt)fail('manual_backup_required',409);
+      if(!(await api.scheduling()).available)fail('credential_unavailable',503);
+      if(await authorizeScheduled(uid,publicCopy(task))!==true)fail('authorization_required',403);
+      await shares.resolve(uid,task.shareId,'read');
+      if(task.connection.authMethod!=='token'||!task.connection.namespace||tasks.some(other=>other.id!==id&&other.connection.host===task.connection.host&&other.connection.port===task.connection.port&&other.connection.tokenId===task.connection.tokenId))fail('token_scope_unverified',403);
+      settings(task,body);
+      await credentials.put(binding(task,uid),body.secret);
+      const next={...task,schedule:{...schedule,ownerUid:uid,nextRunAt:nextOccurrence(schedule,clock())}};
+      const nextTasks=tasks.map(item=>item.id===id?next:item);
+      try{await save(nextTasks);tasks=nextTasks;return publicCopy(next);}catch(error){await credentials.remove(id).catch(()=>{});throw error;}
+    });},
+    async tick(){
+      if(ticking||stopped)return;
+      ticking=true;
+      try{
+        await init();
+        for(const task of tasks.filter(item=>item.schedule.enabled)){
+          const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy});
+          if(decision==='wait')continue;
+          if(busy){
+            if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await skipped(task,decision==='missed'?'schedule_missed':'schedule_blocked');}
+            continue;
+          }
+          let secret='';const previousRun=task.lastRun?.id;
+          try{
+            await exclusive(async()=>{
+              if(find(task.id)!==task||!task.schedule.enabled)return;
+              try{
+              // All task metadata writes share the executor lock. Commit and
+              // sync advancement before any credential access or CLI work.
+              task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());await save();
+              if(decision!=='run'){await skipped(task,'schedule_missed');return;}
+              if(!(await api.scheduling()).available)fail('credential_unavailable',503);
+              if(await authorizeScheduled(task.schedule.ownerUid,publicCopy(task))!==true)fail('authorization_required',403);
+              await shares.resolve(task.schedule.ownerUid,task.shareId,'read');
+              secret=await credentials.get(binding(task,task.schedule.ownerUid));
+              if(stopped)fail('operation_interrupted',409);
+              const controller=new AbortController();controllers.add(controller);
+              try{await api.backup(task.schedule.ownerUid,task.id,{secret},controller.signal,'schedule',true);}
+              finally{controllers.delete(controller);}
+              }catch(error){
+            const detail=safeDetail(error.code);
+            const last=task.lastRun;
+            if(last?.id===previousRun||last?.trigger!=='schedule'){
+              const run={id:randomUUID(),kind:'backup',trigger:'schedule',state:'failed',startedAt:stamp(),finishedAt:stamp(),detail};
+              task.state='failed';task.lastRun=run;await history.upsert({...run,taskId:task.id});
+            }
+            // No retry with stale authority or broken credentials. An explicit
+            // new setup is required after any scheduled failure.
+            task.schedule={enabled:false};await save();await credentials.remove(task.id).catch(()=>{});
+              }
+            });
+          }catch(error){
+            if(error.code!=='operation_busy')throw error;
+            if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await skipped(task,'schedule_blocked');}
+          }finally{secret='';}
+        }
+      }finally{ticking=false;}
+    },
+    stop(){stopped=true;lifetime.abort();for(const controller of controllers)controller.abort();},
     async create(uid,body){return exclusive(async()=>{
       const config=await configuration(uid,body);
       if(tasks.length>=1000)fail('size_limit',413);
-      const id=randomUUID(),task={id,...config,archive:'data.pxar',backupId:'gui-'+id,state:'idle'};
+      const id=randomUUID(),task={id,...config,archive:'data.pxar',backupId:'gui-'+id,state:'idle',schedule:{enabled:false}};
       const nextTasks=[...tasks,task];await save(nextTasks);tasks=nextTasks;return publicCopy(task);
     });},
     async update(uid,id,body){return exclusive(async()=>{
       const previous=find(id),config=await configuration(uid,body);
       const changed=previous.shareId!==config.shareId||previous.source!==config.source||JSON.stringify(previous.connection)!==JSON.stringify(config.connection);
       const task={...previous,...config};
-      if(changed){task.state='idle';delete task.lastRun;}
+      if(changed){task.state='idle';delete task.lastRun;delete task.manualBackupAt;delete task.manualBackupFor;task.schedule={enabled:false};await credentials.remove(id);}
       const nextTasks=tasks.map(item=>item.id===id?task:item);
       await save(nextTasks);tasks=nextTasks;return publicCopy(task);
     });},
-    async backup(uid,id,body,signal){
+    async backup(uid,id,body,signal,trigger='manual',locked=false){
       if(!inputKeys(body,['secret']))fail('invalid_task');
       signal=boundedSignal(signal);
       return perform(uid,id,'backup',body,signal,async(task,credential)=>{
@@ -184,13 +319,13 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
         const stage=await privateDirectory(tmpdir());
         try{
           const source=await stageSource(grant.path,task.source,stage,authorized(uid,signal));
-          const time=Math.floor(Date.now()/1000);
+          const time=Math.floor(clock()/1000);
           await runCli(cliPath,['backup','data.pxar:'+source.sourcePath,...argumentsFor(task),'--backup-type','host','--backup-id',task.backupId,'--backup-time',String(time),'--crypt-mode','none'],credential,signal,timeout);
           const snapshot='host/'+task.backupId+'/'+new Date(time*1000).toISOString().replace('.000Z','Z');
           if(!(await snapshotsFor(task,credential,signal)).some(row=>row.snapshot===snapshot))fail('cli_failed',502);
           return {snapshot,archive:'data.pxar'};
         }finally{await rm(stage,{recursive:true,force:true});}
-      });
+      },trigger,locked);
     },
     async snapshots(uid,id,body,signal){
       if(!inputKeys(body,['secret']))fail('invalid_task');
@@ -232,4 +367,5 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
       });
     },
   };
+  return api;
 }
