@@ -88,8 +88,9 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500} = {}) {
       try {
         const cli = await localVersion(cliPath, timeout);
         if (cli.state !== 'ready') return res.status(503).json({state: 'cli_unavailable'});
-        const state = await testConnection(cliPath, settings, controller.signal);
-        if (!controller.signal.aborted) res.status(state === 'connected' ? 200 : state === 'connection_timeout' ? 504 : 502).json({state});
+        const result = await testConnection(cliPath, settings, controller.signal);
+        const {state} = result;
+        if (!controller.signal.aborted) res.status(state === 'connected' ? 200 : state === 'connection_timeout' ? 504 : 502).json(result);
       } catch {
         if (!controller.signal.aborted) res.status(502).json({state: 'connection_failed'});
       } finally {

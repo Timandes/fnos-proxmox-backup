@@ -120,7 +120,7 @@ test('requires admin, same-origin browser POST and validated explicitly scoped f
   assert.equal((await probe(http, input, [...admin, ...sameOrigin.slice(0, 2)])).status, 403);
   assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'same-origin' ? 'same-site' : v)])).status, 403);
   assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'https://nas.example.com' ? 'http://nas.example.com' : v)])).status, 403);
-  for (const fields of [{namespace: ''}, {namespace: 'x//y'}, {host: 'https://backup.example.com'}, {port: 65536}, {datastore: '--x'}, {tokenId: 'root@pam'}, {secret: 'x\ny'}, {fingerprint: '01'}]) {
+  for (const fields of [{namespace: 'x//y'}, {host: 'https://backup.example.com'}, {port: 65536}, {datastore: '--x'}, {tokenId: 'root@pam'}, {secret: 'x\ny'}, {fingerprint: '01'}]) {
     assert.deepEqual(JSON.parse((await probe(http, {...input, ...fields})).body), {error: 'invalid_connection'});
   }
 });
@@ -130,4 +130,35 @@ test('does not report connection for a failed list or leak CLI output', async (t
   const res = await probe(http);
   assert.equal(res.status, 502);
   assert.deepEqual(JSON.parse(res.body), {state: 'connection_failed'});
+});
+
+test('blank namespace queries PBS root without --ns; PBS password and fingerprint use the pinned CLI credential interface', async (t) => {
+  const http = await fixture(t, [
+    'if [ "$1" = version ]; then ' + valid + '; exit; fi',
+    '[ "$#" = 5 ] && [ "$1" = list ] && [ "$2" = --repository ] && [ "$3" = "tester@pbs@backup.example.com:8007:store" ] && [ "$4" = --output-format ] && [ "$5" = json ] || exit 1',
+    '[ "$PBS_PASSWORD_FD" = 3 ] && [ -z "${PBS_PASSWORD+x}" ] && [ "${#PBS_FINGERPRINT}" = 95 ] || exit 2',
+    'IFS= read -r secret <&3 && [ "$secret" = "fixture pass word" ] || exit 3',
+    "printf '[]\\n'",
+  ].join('\n'));
+  const {tokenId, ...rest} = input;
+  const res = await probe(http, {...rest, authMethod:'password', username:'tester@pbs', namespace:'', secret:'fixture pass word', fingerprint:'AB:'.repeat(31)+'CD'});
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body), {state:'connected'});
+  assert.equal((await probe(http, {...input, authMethod:'password', username:'tester@pbs'})).status, 400);
+});
+
+test('classified diagnostics never include arbitrary CLI stderr, credentials or backup metadata', async (t) => {
+  for (const [line,detail] of [
+    ['certificate verify failed: certificate has expired', 'certificate_expired'],
+    ['error: fingerprint not verified', 'certificate_untrusted'],
+    ['Error: HTTP 401 Unauthorized', 'authentication_failed'],
+    ['Error: HTTP 403 Forbidden', 'permission_denied'],
+    ['Error: ENOENT: No such file or directory', 'resource_not_found'],
+    ['unable to resolve host:', 'network_error'],
+  ]) {
+    const http = await fixture(t, 'if [ "$1" = version ]; then ' + valid + '; exit; fi\necho "private-extra fixture-only-secret ' + line + '" >&2; exit 255');
+    const response = await probe(http);
+    assert.equal(response.status, 502);
+    assert.deepEqual(JSON.parse(response.body), {state:'connection_failed',detail});
+  }
 });
