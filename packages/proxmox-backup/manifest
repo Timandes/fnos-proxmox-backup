@@ -1,7 +1,7 @@
 appname=proxmox-backup
-version=0.1.5
+version=0.1.9
 display_name=Proxmox Backup
-desc=Proxmox Backup CLI 诊断与命名空间只读连接测试
+desc=Proxmox Backup 手动备份、任务快照与新目录恢复测试版
 maintainer=Timandes
 maintainer_url=https://github.com/Timandes/fnos-proxmox-backup
 distributor=Timandes
@@ -10,5 +10,5 @@ source=thirdparty
 desktop_uidir=ui
 desktop_applaunchname=proxmox-backup.main
 install_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli
-os_min_version=1.1.3100
+os_min_version=1.2.0401
 ctl_stop=true

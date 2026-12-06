@@ -1,8 +1,8 @@
 # Proxmox Backup
 
-飞牛 fnOS 上的第三方 PBS 图形界面。采用 Node.js 22 + Express、React + Vite，计划依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发 PBS 客户端。并非飞牛或 Proxmox 官方产品。
+飞牛 fnOS 上的第三方 PBS 图形界面。采用 Node.js 22 + Express、React + Vite，依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发 PBS 客户端。并非飞牛或 Proxmox 官方产品。
 
-飞牛应用包名为 `proxmox-backup`，计划使用统一网关前缀 `/app/proxmox-backup`。
+飞牛应用包名为 `proxmox-backup`，使用统一网关前缀 `/app/proxmox-backup`。
 
 - [v0.1 规格](docs/proxmox-backup-spec.md)
 - [界面原型](design/proxmox-backup-mockup.svg)
@@ -20,13 +20,13 @@ npm start
 
 ## fnOS 网关诊断（开发中）
 
-`npm run build` 分别产出原型 `dist/` 和只读诊断 `dist-fnos/`。fnOS 服务入口为 `proxmox-backup-gateway.mjs`，由非 root 的包用户启动，只监听 `${TRIM_APPDEST}/proxmox-backup.sock`。入口使用 `/app/proxmox-backup/`；管理员可查看本地 CLI 版本，不需要备份服务器地址或凭据。诊断报告的是 CLI 自报版本（例如 `4.0.11`），不展示 Debian 包的修订号（例如 `-1`）。诊断不等于已经验证备份服务器连接。
+`npm run build` 分别产出原型 `dist/` 和 fnOS 界面 `dist-fnos/`。fnOS 服务入口为 `proxmox-backup-gateway.mjs`，由非 root 的包用户启动，只监听 `${TRIM_APPDEST}/proxmox-backup.sock`。入口使用 `/app/proxmox-backup/`；管理员可查看本地 CLI 版本，不需要备份服务器地址或凭据。诊断报告的是 CLI 自报版本（例如 `4.0.11`），不展示 Debian 包的修订号（例如 `-1`）。诊断不等于已经验证备份服务器连接。
 
-本地测试使用回环 HTTP 和临时测试可执行文件，覆盖网关路由、身份头校验和探测结果。0.1.5 已在 NAS-11 验证管理员桌面入口、CLI 4.0.11 和 Socket `0600`，并完成真实 PBS 只读连接测试；伪造身份头等攻击场景的真机验收仍待单独执行。
+本地测试使用回环 HTTP 和临时测试可执行文件，覆盖网关路由、身份头校验和探测结果。0.1.5 已在测试 NAS 验证管理员桌面入口、CLI 4.0.11 和 Socket `0600`，并完成真实 PBS 只读连接测试；伪造身份头等攻击场景的真机验收仍待单独执行。
 
 ### 打诊断 FPK
 
-在 Linux x86-64 上用 Node.js 22、Python 3 和飞牛官方 fnpack 构建：
+在 Linux x86-64 上用 Node.js 22、C 编译器（cc）、Python 3 和飞牛官方 fnpack 构建：
 
 ```bash
 ./scripts/build-proxmox-backup-fpk.sh /绝对路径/fnpack ./out
@@ -46,7 +46,28 @@ npm start
 
 0.1.5 修复正式网关 `umask 0177` 使临时目录缺少执行权限、测试在 CLI 启动前返回 502 的问题。连接测试显式将自己新建的 HOME、config 和 cache 目录设为 `0700`，不改变全局 umask；网关 Socket 保持 `0600`。回归覆盖该 umask 下根命名空间查询、临时目录权限及成功／失败后的清理，并启动正式入口验证 Socket 权限和匿名请求拒绝。
 
-2026-12-06 15:44（Asia/Shanghai）真机验收：NAS-11 已安装 0.1.5，部署源码哈希与构建产物一致。通过飞牛 HTTPS 桌面内嵌应用，以现有 API Token 和经 PBS 管理通道独立核对的证书指纹，查询 `pbs-2.timandes.net:8007` 的 `main`、根命名空间（表单留空）。`POST /app/proxmox-backup/api/connection/test` 返回 HTTP 200、`{"state":"connected"}`，页面显示连接成功，无错误详情，密钥输入框自动清空。测试后临时目录已清理，非 root 包用户和 `umask 0177`、Socket `0600` 均保持；未修改 PBS 证书、权限或备份数据。该验收只证明备份组列表可读，不涵盖写入或恢复。
+既有 0.1.5 真机验收结论（设备、地址和存储标识已泛化）：部署源码与构建产物一致；通过飞牛 HTTPS 桌面内嵌应用，以现有 API Token 和独立核对的证书指纹查询测试存储根命名空间，连接测试返回 HTTP 200 / connected。页面显示成功、无错误详情，密钥输入框清空、临时目录清理，非 root 包用户、umask 0177 与 Socket 0600 均保持。未改变测试服务器证书、授权或备份数据。该结论只覆盖只读连接。
 
 
 开发者验收：从待发 FPK 解出 `app.tgz` 中的 `server/`，在装有 Playwright、Chromium 和 OpenSSL 的 Linux 上运行 `node scripts/check-proxmox-backup-browser.mjs /解包目录/server /CLI路径/proxmox-backup-client`。该回归测试只访问本机的模拟飞牛网关和 PBS HTTPS 接口，用真实 CLI 4.0.11 检查密钥输入、提交、成功/失败处理和 HTTP 输入保护。可用 `PB_CHROMIUM` 指定已安装的 Chromium。
+
+
+### 手动闭环（0.1.9 测试版）
+
+管理员可以从服务端返回的已授权共享创建任务，手动备份、读取该任务的快照，并恢复到授权共享内尚不存在的新目录。任务与最近运行结果存于 `${TRIM_PKGVAR}/workflow/`，不保存密码或 Token 密钥；每次操作重新输入凭据，提交后清空。运行中重启将记录为中断，不自动重试。
+
+应用声明 `proxmox-backup/test-data` 共享和 `trim.file.sharedAccess`、`trim.file.userAcl` 两个 scope。后端经飞牛私有 API Socket 每次重新查询共享授权，并按网关用户 UID 检查实际路径 ACL。管理员可在应用设置中授权已有目录；授权 API、scope 或 token 不可用时停止操作。浏览器只使用共享 ID 与相对路径，不接收系统绝对路径。系统要求提高至 fnOS 1.2.0401；共享授权接口已在独立获授权的真实测试中验证。
+
+文件操作仅支持 Linux。备份先复制至私有暂存区，拒绝符号链接、硬链接、特殊文件与越界；备份输入和恢复发布上限为 64 MiB / 4096 项。恢复在应用私有区执行并监控暂存体积，超限终止且不发布；监测不是硬磁盘配额，可能短时超限，启动前要求至少 256 MiB 可用空间。恢复校验后由随包 helper 使用 `renameat2(RENAME_NOREPLACE)` 原子发布，不打开或覆盖已有目标；不支持跨文件系统恢复，也不使用覆盖式回退。
+
+本阶段显式使用 `--crypt-mode none`，只验证 TLS 传输，不启用客户端加密。凭据通过 FD 3 传给固定 CLI，不进入 argv、任务 JSON、浏览器持久存储或原始日志。CLI 输出只用于有界 JSON 解析或丢弃，页面和运行记录只显示固定错误代码。没有调度、删除/清理、覆盖恢复、多引擎或任意命令接口。
+
+隔离验收与真实 PBS 验收分别记录。真实测试已另获授权，仅使用专用命名空间及合成文件；备份、任务快照和 0.1.9 桌面新目录恢复均返回 HTTP 200，管理员读回两文件 SHA-256 一致，已有目标返回 409 且哨兵未变。网关 umask 0177 和 Socket 0600 保持。未改 PBS 证书、既有 ACL 或已有备份。
+
+完整隔离检查、合成文件校验值、测试包 SHA-256 与尚未验证项见 [验收记录](docs/manual-workflow-acceptance.md)。
+
+0.1.7 修复真实 fnOS 受保护父目录仅允许遍历时的错误拒绝：路径锚定改用 Linux `O_PATH`，保留 `O_DIRECTORY | O_NOFOLLOW`，实际源目录/文件仍在读取时校验权限。不会为穿越父目录额外要求枚举权限，不改共享 ACL，也不放宽 Socket 权限。
+
+0.1.8 修复 CLI 恢复继承 Socket umask 的问题。随包的非特权启动器只在 CLI 子进程设置 `0077` 后 `execv` 固定依赖路径，保留 PID 和 FD 3；网关仍为 `0177`、Socket 仍为 `0600`。CLI 自建的嵌套目录可安全使用 `0700`，新文件保持仅所有者可读写。Unix 源码测试需要 C 编译器来构建启动器。
+
+0.1.9 修复真实 CLI 恢复时额外读取受保护祖先目录的问题：恢复子进程以服务端新建的私有暂存目录为工作目录，仅接收固定相对目标 `payload`；监测和原子发布仍使用规范绝对路径。不放宽祖先或共享权限。回归覆盖祖先 `0111`、网关 `0177` 下的恢复与 SHA-256 校验。

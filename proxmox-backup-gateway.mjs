@@ -1,5 +1,7 @@
 import express from 'express';
 import {parseConnection, testConnection} from './proxmox-backup-connection.mjs';
+import {createWorkflow} from './proxmox-backup-workflow.mjs';
+import {createShareProvider} from './proxmox-backup-shares.mjs';
 import {execFile} from 'node:child_process';
 import {isAbsolute, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -55,7 +57,7 @@ function localVersion(cliPath, timeout) {
   });
 }
 
-export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500} = {}) {
+export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDir, shares = createShareProvider(), operationTimeout = 600000} = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.enable('case sensitive routing');
@@ -100,6 +102,43 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500} = {}) {
     },
     (err, _req, res, _next) => res.status(err.status === 413 ? 413 : 400).json({error: 'invalid_connection'})
   );
+  const workflow = createWorkflow({cliPath, stateDir, shares, timeout: operationTimeout,
+    ensureCli: async () => (await localVersion(cliPath, timeout)).state === 'ready'});
+  const errors = new Map([
+    ['invalid_task',400],['invalid_connection',400],['invalid_path',400],['unsafe_path',400],
+    ['snapshot_not_allowed',400],['archive_not_allowed',400],['task_not_found',404],
+    ['authorization_required',403],['authorization_unavailable',503],['workflow_unavailable',503],
+    ['platform_unsupported',503],['cli_unavailable',503],['cli_failed',502],['cli_timeout',504],
+    ['operation_busy',409],['target_exists',409],['filesystem_denied',403],['size_limit',413],
+    ['operation_interrupted',409],['storage_unavailable',503],
+    ['cross_filesystem',409],
+  ]);
+  const action = fn => async (req,res) => {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once('close',abort);
+    try {
+      const value = await fn(req,Number(singleHeader(req,'x-trim-userid')),controller.signal);
+      if (!controller.signal.aborted) res.status(value.status ?? 200).json(value.body);
+    } catch(error) {
+      const code = errors.has(error.code) ? error.code : 'cli_failed';
+      if (!controller.signal.aborted) res.status(errors.get(code)).json({error:code});
+    } finally { res.off('close',abort); if(req.body&&typeof req.body==='object'&&Object.hasOwn(req.body,'secret'))req.body.secret=''; }
+  };
+  const json = [
+    (req,res,next) => {
+      if(singleHeader(req,'sec-fetch-site')!=='same-origin'||!/^https:\/\/[^/?#\s]+$/.test(singleHeader(req,'origin')??''))return res.status(403).json({error:'same_origin_required'});
+      if(!req.is('application/json'))return res.status(415).json({error:'json_required'});
+      next();
+    }, express.json({limit:'4kb',inflate:false}),
+  ];
+  app.get(PB_PREFIX+'/api/shares',action(async(_req,uid)=>({body:{shares:(await shares.list(uid)).map(({id,label,readable,writable})=>({id,label,readable,writable}))}})));
+  app.get(PB_PREFIX+'/api/tasks',action(async()=>({body:{tasks:await workflow.list()}})));
+  app.post(PB_PREFIX+'/api/tasks',...json,action(async(req,uid)=>({status:201,body:{task:await workflow.create(uid,req.body)}})));
+  for (const kind of ['backup','snapshots','restore']) {
+    app.post(PB_PREFIX+'/api/tasks/:id/'+kind,...json,action(async(req,uid,signal)=>({body:{[kind==='snapshots'?'snapshots':'run']:await workflow[kind](uid,req.params.id,req.body,signal)}})));
+  }
+  app.use(PB_PREFIX+'/api', (err,_req,res,_next)=>res.status(err.status===413?413:400).json({error:'invalid_task'}));
   app.use(PB_PREFIX + '/api', (_req, res) => res.status(404).json({error: 'not_found'}));
   app.use(PB_PREFIX, express.static(PB_DIST));
   app.use((_req, res) => res.status(404).json({error: 'not_found'}));
@@ -115,7 +154,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     // Default private until gateway-account access is verified on fnOS; never listen on TCP.
     process.umask(0o177);
-    const server = createGatewayApp().listen(join(target, PB_SOCKET_NAME), (error) => {
+    const server = createGatewayApp({stateDir:process.env.TRIM_PKGVAR ? join(process.env.TRIM_PKGVAR,'workflow') : undefined}).listen(join(target, PB_SOCKET_NAME), (error) => {
       if (error) {
         console.error('Unable to bind the private gateway socket: ' + (error.code || 'unknown'));
         process.exitCode = 1;

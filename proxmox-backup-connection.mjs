@@ -1,4 +1,4 @@
-import {spawn} from 'node:child_process';
+import {spawnCli} from './proxmox-backup-process.mjs';
 import {chmod, mkdir, mkdtemp, rm} from 'node:fs/promises';
 import {isIP} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -57,7 +57,7 @@ export async function testConnection(cliPath, {repository, namespace, secret, fi
     return await new Promise((resolve) => {
       const env = {LC_ALL: 'C', HOME: home, XDG_CONFIG_HOME: config, XDG_CACHE_HOME: cache, PBS_PASSWORD_FD: '3'};
       if (fingerprint) env.PBS_FINGERPRINT = fingerprint.toLowerCase();
-      const child = spawn(cliPath, ['list', '--repository', repository, ...(namespace ? ['--ns', namespace] : []), '--output-format', 'json'], {
+      const child = spawnCli(cliPath, ['list', '--repository', repository, ...(namespace ? ['--ns', namespace] : []), '--output-format', 'json'], {
         shell: false, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       });
       let state, size = 0, errSize = 0;

@@ -1,0 +1,18 @@
+.pb-workflow { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
+.pb-workflow-notice { padding: 1rem; border: 1px solid #c6d6ed; border-radius: 10px; background: #edf3ff; }
+.pb-workflow-notice p:last-child { margin-bottom: 0; }
+.pb-workflow-toolbar { margin-top: 1rem; }
+.pb-workflow-status { min-height: 1.5em; margin-top: 1rem; }
+.pb-shares, .pb-task-create, .pb-task-workspace { margin-top: 1.5rem; }
+.pb-shares ul { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; padding-left: 1.3rem; }
+.pb-task-create { padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: white; }
+.pb-task-create summary { cursor: pointer; font-weight: 700; }
+.pb-workflow fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.pb-workflow .pb-workflow-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0 1rem; }
+.pb-workflow-fields button { align-self: end; margin: 18px 0; }
+.pb-run-summary { padding: .75rem 1rem; border-left: 3px solid var(--blue); background: #edf2f9; margin: 1rem 0; }
+.pb-run-summary p { margin: .3rem 0; overflow-wrap: anywhere; }
+.pb-operation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 1rem; margin-top: 1.5rem; }
+.pb-operation-grid form { min-width: 0; padding: 1rem; border: 1px solid var(--line); background: white; border-radius: 10px; }
+.pb-operation-grid legend { font-size: 1.1rem; font-weight: 700; margin-bottom: .75rem; }
+.pb-workflow input, .pb-workflow select { min-width: 0; max-width: 100%; }

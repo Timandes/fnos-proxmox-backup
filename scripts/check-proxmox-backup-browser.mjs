@@ -18,6 +18,7 @@ const {createGatewayApp} = await import(pathToFileURL(resolve(stagedServer, 'pro
 const scratch = await mkdtemp(join(tmpdir(), 'proxmox-backup-browser-'));
 const servers = [];
 let browser;
+const fixtureUmask=process.umask();
 try {
   const keyPath = join(scratch, 'key.pem');
   const certPath = join(scratch, 'cert.pem');
@@ -53,7 +54,8 @@ try {
     requests.push({path:req.url, accepted:allowed});
     res.writeHead(allowed ? 200 : 403, format).end(JSON.stringify(allowed ? {data:[]} : {data:null,message:'permission check failed'}));
   }));
-  const app = createGatewayApp({cliPath});
+  // The legacy connection fixture must never contact the host's real fnOS API.
+  const app = createGatewayApp({cliPath, shares: {list: async () => []}});
   const base = '/app/proxmox-backup/';
   const httpPort = await listen(http(handler), standardPorts ? 5666 : 0);
   const httpsPort = await listen(https({cert,key}, handler), standardPorts ? 5667 : 0);
@@ -70,6 +72,7 @@ try {
   browser = await chromium.launch({executablePath:process.env.PB_CHROMIUM || undefined});
   const ctx = await browser.newContext({ignoreHTTPSErrors:true});
   const page = await ctx.newPage();
+  process.umask(0o177);
   await page.goto('http://127.0.0.1:' + httpPort + base);
   await page.getByText('当前通过 HTTP 打开，不能输入 PBS 凭据。', {exact:true}).waitFor({timeout:3500});
   assert.equal(await page.locator('input[type=password]').count(), 0);
@@ -134,6 +137,7 @@ try {
   assert(await standalone.getByLabel('Token 密钥',{exact:true}).isEditable());
   console.log('Browser OK: HTTP form blocked; HTTPS embedded and standalone inputs editable; real CLI verified token success, safe error details, and password login to root namespace.');
 } finally {
+  process.umask(fixtureUmask);
   await browser?.close();
   for (const server of servers) { server.closeAllConnections(); server.close(); }
   await rm(scratch, {recursive:true, force:true});

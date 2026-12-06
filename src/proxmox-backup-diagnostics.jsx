@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react';
+import {ManualWorkflow} from './proxmox-backup-workflow.jsx';
 
 const messages = {
   'ready': '版本与首版目标一致',
@@ -137,6 +138,7 @@ export function Diagnostics() {
       <p role="status">{status}</p>
       <p>以上版本探测只检查本地客户端。</p>
       <ConnectionForm />
+      <ManualWorkflow secure={location.protocol === 'https:' && window.origin !== 'null'} />
     </main>
   </div>;
 }

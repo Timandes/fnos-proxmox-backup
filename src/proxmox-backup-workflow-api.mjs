@@ -1,0 +1,74 @@
+const messages = {
+  invalid_task: '任务信息不完整或格式不正确。',
+  invalid_connection: '任务连接参数格式不正确，请检查填写内容。',
+  invalid_path: '请填写共享内的有效相对路径。',
+  unsafe_path: '路径包含越界、链接或不支持的文件，已拒绝操作。',
+  snapshot_not_allowed: '该快照不属于当前任务，请重新读取快照。',
+  archive_not_allowed: '该归档不属于所选快照，请重新选择。',
+  task_not_found: '任务不存在，请刷新任务列表。',
+  authorization_required: '缺少共享授权或访问权限，请检查共享目录的授权。',
+  authorization_unavailable: '无法检查共享授权，已停止操作。',
+  workflow_unavailable: '手动备份服务尚不可用。',
+  platform_unsupported: '当前系统不支持安全的共享目录操作。',
+  cli_unavailable: '本地 CLI 不可用或版本不匹配。',
+  cli_failed: 'CLI 执行失败，请检查连接、证书、凭据和服务器权限。',
+  cli_timeout: 'CLI 执行超时，请检查网络和服务器后刷新任务状态。',
+  operation_busy: '已有操作正在运行，请完成后再试。',
+  target_exists: '恢复目标已存在，请选择尚不存在的新目录。',
+  cross_filesystem: '当前测试版仅支持恢复到与应用数据目录同一文件系统的共享。',
+  filesystem_denied: '没有访问该目录或文件的权限。',
+  size_limit: '数据超出单次 64 MiB 或 4096 个条目的限制。',
+  operation_interrupted: '操作已中断，请检查任务状态后手动重试。',
+  storage_unavailable: '无法访问应用的私有任务存储。',
+  administrator_required: '需要飞牛管理员权限。',
+  invalid_gateway_identity: '请从飞牛桌面以管理员身份打开应用。',
+  same_origin_required: '安全入口信息缺失，请从可信的 HTTPS 浏览器标签页打开应用。',
+  secure_context_required: '请通过可信的 HTTPS 浏览器标签页执行操作。',
+  transport_failed: '未收到有效结果。请刷新任务状态，确认上次操作的结果后再操作。',
+  unknown: '操作未完成。为保护凭据，不显示原始错误或日志。',
+};
+
+export function workflowMessage(code) {
+  return Object.hasOwn(messages, code) ? messages[code] : messages.unknown;
+}
+
+export function workflowState(state) {
+  const states = {idle:'尚未运行', running:'正在运行', succeeded:'成功', failed:'失败', interrupted:'已中断'};
+  return Object.hasOwn(states, state) ? states[state] : '状态未知';
+}
+
+function failure(code) {
+  const safeCode = Object.hasOwn(messages, code) ? code : 'unknown';
+  return Object.assign(new Error(workflowMessage(safeCode)), {code:safeCode});
+}
+
+export async function workflowRequest(path, {method = 'GET', body, secure = false} = {}, transport = fetch) {
+  if (method !== 'GET' && !secure) throw failure('secure_context_required');
+  let response;
+  let result;
+  try {
+    response = await transport('./api/' + path, {
+      method, mode:'same-origin', cache:'no-store', redirect:'error',
+      headers: method === 'GET' ? undefined : {'Content-Type':'application/json'},
+      body: method === 'GET' ? undefined : JSON.stringify(body),
+    });
+    result = await response.json();
+  } catch {
+    throw failure('transport_failed');
+  }
+  if (!response.ok) throw failure(result?.error);
+  return result;
+}
+
+export async function credentialOperation(form, path, body, secure, transport = fetch) {
+  const input = form.elements.namedItem('secret');
+  let secret = input.value;
+  input.value = '';
+  const payload = {...body, secret};
+  secret = '';
+  try {
+    return await workflowRequest(path, {method:'POST', body:payload, secure}, transport);
+  } finally {
+    payload.secret = '';
+  }
+}

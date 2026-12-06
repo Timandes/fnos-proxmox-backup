@@ -43,7 +43,7 @@ process.exitCode = Number(process.argv[1].endsWith('failure.mjs'));
     assert.deepEqual(JSON.parse(stdout), {result: {state: expected}, umask: 0o177});
     const recorded = JSON.parse(await readFile(report, 'utf8'));
     assert.deepEqual(recorded.modes, [0o700, 0o700, 0o700]);
-    assert.equal(recorded.umask, 0o177);
+    assert.equal(recorded.umask, 0o077);
     await assert.rejects(stat(recorded.home), {code: 'ENOENT'});
   }
 });
