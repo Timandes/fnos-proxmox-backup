@@ -17,7 +17,27 @@
 
 ## Linux / 包验收
 
-待本次开发分支 SHA 的 Linux CI 完成后补入结果。完整文件操作与两文件 SHA-256、模拟时间定时回归、官方 fnpack 打包及实际解包浏览器验收均需在 Linux 上验证，不能把本机跳过算作通过。
+源码提交：`a85166e54922ad4527000df477dafb490f7c411a`，普通推送至现有开发分支；无 PR、无 main 合并。
+
+[Linux / Node 22 完整打包流水线](https://github.com/Timandes/fnos-proxmox-backup/actions/runs/47665872017)：成功。
+
+- 源码完整回归：154 项，153 通过、1 项跳过、0 失败。
+- 正式构建 HTTPS 浏览器：手动备份 → 任务快照/归档 → 新目录恢复，逐文件 SHA-256 一致；错误目标不覆盖、CLI 失败脱敏、FD 3、单次凭据清空、浏览器持久存储为空。
+- 隔离合成密钥/权限适配下的显式启用、模拟时间触发、恢复与关闭定时完整链通过。此结论不代表生产定时可用。
+- 官方 fnpack 1.3.4 Linux x86-64 生成未签名 FPK；实际解包后端 125 项，124 通过、1 跳过、0 失败；实际解包的构建页面再次完成上述浏览器闭环。
+
+合成文件 SHA-256（手动和模拟定时恢复均一致）：
+
+| 文件 | SHA-256 |
+| --- | --- |
+| a.txt | `12d13e949adad44028925f3f25b8d32812fe2fbe7f07915c4a2204da0ecf9c53` |
+| b.bin | `ce13509ce5041c56ebc3e4db942469bbaee9f398a5e1064eacba1846ca6a165b` |
+
+测试包：`proxmox-backup-diagnostic-0.2.1-unsigned.fpk`。
+
+FPK SHA-256：`b033c60b3f42789ce544a77ca2ecdaa4797c287b319932efd420b941c8801baa`。
+
+[构建产物](https://github.com/Timandes/fnos-proxmox-backup/actions/runs/47665872017/artifacts/15995015718)保留 7 天。下载后本机重新计算 FPK SHA-256，与随包清单一致；本机 FPK 安全回读通过。以上哈希是 FPK 本身，不是 Actions 外层 ZIP 的 digest。
 
 ## 范围
 
