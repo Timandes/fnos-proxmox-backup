@@ -34,7 +34,7 @@ try {
   const password = 'synthetic password for browser test';
   const ticket = 'PBS:tester@pbs:' + Math.floor(Date.now()/1000).toString(16).toUpperCase() + '::' + Buffer.from('synthetic-ticket').toString('base64');
   const fakePBS = await listen(https({cert,key}, async (req, res) => {
-    const u = new URL(req.url, 'https://localhost');
+    const u = new URL(req.url.replace(/^\/+/, '/'), 'https://localhost');
     const format = {'Content-Type':'application/json'};
     if (u.pathname === '/api2/json/access/ticket' && req.method === 'POST') {
       const chunks = [];
@@ -51,7 +51,7 @@ try {
     const allowed = u.pathname === '/api2/json/admin/datastore/example/groups' &&
       (tokenOK && u.searchParams.get('ns') === 'team/test' || ticketOK && !u.searchParams.has('ns'));
     requests.push({path:req.url, accepted:allowed});
-    res.writeHead(allowed ? 200 : 403, format).end(JSON.stringify({data:[]}));
+    res.writeHead(allowed ? 200 : 403, format).end(JSON.stringify(allowed ? {data:[]} : {data:null,message:'permission check failed'}));
   }));
   const app = createGatewayApp({cliPath});
   const base = '/app/proxmox-backup/';
