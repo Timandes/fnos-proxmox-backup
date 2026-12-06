@@ -1,4 +1,4 @@
-# Proxmox Backup GUI：v0.1 规格
+# Proxmox Backup：v0.1 规格
 
 状态：设计基线，未实现 fnOS 集成。原型：design/fnos-pbs-client-mockup.png。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
 
@@ -9,10 +9,10 @@
 ## 2. 包与运行方式
 
 - 仓库：Timandes/fnos-pbs-client-gui；原创代码 Apache-2.0。
-- 已注册的应用显示名为 `Proxmox Backup GUI`，GUI 包名（`manifest.appname`）为 `proxmox-backup-gui`；首版 x86。
+- 已注册的应用显示名为 `Proxmox Backup`，GUI 包名（`manifest.appname`）为 `proxmox-backup`；首版 x86。
 - Node.js 22 + Express，React + Vite；React 静态产物由 Express 提供；应用生命周期由 fnOS 管理。生产不运行 Vite 开发服务器。
 - manifest 直接声明 `install_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli`。不内嵌 CLI，不调用 apt，不在 GUI 安装脚本下载 DEB，不回退到 PATH 上同名程序。开发机可先手动安装两个依赖。CLI 上架后，在未安装依赖的真机验证应用中心拉取、升级和缺失依赖分别如何表现。
-- 服务以 GUI 的专用非 root 用户运行；飞牛统一网关转发到应用安装 target 内 Unix socket，不监听额外 TCP 端口。桌面入口与 `gatewayPrefix` 使用 `/app/proxmox-backup-gui`，静态资源和 API 都放在此前缀下。首个真机验证覆盖桌面入口、静态资源和 API；本地模拟原型仍从 `/` 打开。
+- 服务以 GUI 的专用非 root 用户运行；飞牛统一网关转发到应用安装 target 内 Unix socket，不监听额外 TCP 端口。桌面入口与 `gatewayPrefix` 使用 `/app/proxmox-backup`，静态资源和 API 都放在此前缀下。首个真机验证覆盖桌面入口、静态资源和 API；本地模拟原型仍从 `/` 打开。
 - 网关负责验证登录，应用负责权限。所有生产 API 要求网关提供有效用户 ID 且管理员标志为 true；缺失、格式非法、非管理员均拒绝。限制 Socket 访问并真机检查外部自带身份头不能绕过网关；写操作检查来源并防 CSRF。原型的本地 mock 服务不进 FPK。
 
 ## 3. 执行与数据

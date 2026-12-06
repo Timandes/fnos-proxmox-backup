@@ -13,7 +13,7 @@ function App(){
  function simulate(){const time=new Date().toLocaleString('zh-CN',{hour12:false}); update(ts=>ts.map(t=>t.id===selected?{...t,state:'成功',snapshots:[time,...t.snapshots]}:t));setLogs(l=>({...l,[selected]:'模拟备份 '+time+'；未写入 PBS。'}));announce('模拟备份完成：'+task.name);}
  function add(e){e.preventDefault();const d=new FormData(e.currentTarget),folder=String(d.get('folder')),id=Math.max(...tasks.map(t=>t.id))+1;
  update([...tasks,{id,name:String(d.get('name')).trim()||folder,folder,archive:folder.toLowerCase()+'.pxar',state:'尚未运行',snapshots:[]}]);select(id);nav('备份任务');show(null);announce('已新增演示任务。');}
- return <div className="window"><header><b className="logo">P</b><strong>Proxmox Backup GUI</strong><span>/ 飞牛桌面应用</span><small>交互原型 · 不操作真实数据</small></header>
+ return <div className="window"><header><b className="logo">P</b><strong>Proxmox Backup</strong><span>/ 飞牛桌面应用</span><small>交互原型 · 不操作真实数据</small></header>
  <div className={'grid '+(panel?'with-panel':'')}>
  <nav aria-label="主导航">{['备份任务','快照与恢复','连接设置'].map(n=><button type="button" key={n} aria-current={n===page?'page':undefined} onClick={()=>{nav(n);show(null);announce('')}}>{n}</button>)}
  <div className="target"><b>备份目标</b><p>{connection.host} · {connection.namespace}</p><span>● 示例连接</span></div></nav>
