@@ -80,7 +80,7 @@ test('fails closed on corrupt, oversized, unsafe or unexpected persisted records
 test('rejects nonprivate directories/files and symlinks without changing their permissions',async t=>{
   const {base,stateDir,file}=await fixture(t);await mkdir(stateDir,{mode:0o700});
   await chmod(stateDir,0o755);await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);assert.equal((await lstat(stateDir)).mode&0o777,0o755);
-  await chmod(stateDir,0o700);await writeFile(file,'[]',{mode:0o644});await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
+  await chmod(stateDir,0o700);await writeFile(file,'[]',{mode:0o600});await chmod(file,0o644);await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
   await rm(file);const outside=join(base,'outside.json');await writeFile(outside,'[]',{mode:0o600});await symlink(outside,file);
   await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);assert.equal(await readFile(outside,'utf8'),'[]');
   await rm(stateDir,{recursive:true});const target=join(base,'other');await mkdir(target,{mode:0o700});await symlink(target,stateDir);
