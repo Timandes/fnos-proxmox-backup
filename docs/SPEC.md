@@ -8,7 +8,7 @@
 
 ## 2. 包与运行方式
 
-- 仓库：Timandes/fnos-pbs-client-gui；原创代码 Apache-2.0。
+- 仓库：Timandes/fnos-proxmox-backup；原创代码 Apache-2.0。
 - 已注册的应用显示名为 `Proxmox Backup`，GUI 包名（`manifest.appname`）为 `proxmox-backup`；首版 x86。
 - Node.js 22 + Express，React + Vite；React 静态产物由 Express 提供；应用生命周期由 fnOS 管理。生产不运行 Vite 开发服务器。
 - manifest 直接声明 `install_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli`。不内嵌 CLI，不调用 apt，不在 GUI 安装脚本下载 DEB，不回退到 PATH 上同名程序。开发机可先手动安装两个依赖。CLI 上架后，在未安装依赖的真机验证应用中心拉取、升级和缺失依赖分别如何表现。
