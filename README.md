@@ -3,7 +3,6 @@
 飞牛 fnOS 上的第三方 PBS 图形界面。采用 Node.js 22 + Express、React + Vite，计划依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发 PBS 客户端。并非飞牛或 Proxmox 官方产品。
 
 - [v0.1 规格](docs/SPEC.md)
-- [多引擎备份应用设计草案](docs/MULTI-ENGINE-UI.md)
 - [原版界面稿](design/fnos-pbs-client-mockup.png)
 
 当前是模拟原型，不是可安装 FPK，不接触真实 PBS、CLI、凭据或文件。示例状态随页面刷新重置。
