@@ -11,6 +11,7 @@ test('Express serves the built React preview and a clearly mocked status endpoin
    assert.equal(res.status,200);
    assert.deepEqual(await res.json(),{mode:'demo',client:'未探测',connectsToPBS:false,cli:{state:'missing'}});
    assert.deepEqual(await (await fetch(root+'/api/tasks')).json(),{tasks:[]});
+   assert.deepEqual(await (await fetch(root+'/api/targets')).json(),{targets:[]});
    assert.deepEqual(await (await fetch(root+'/api/shares')).json(),{shares:[]});
    assert.equal((await fetch(root+'/api/tasks',{method:'POST'})).status,404);
    const html=await (await fetch(root)).text();

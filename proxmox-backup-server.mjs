@@ -4,6 +4,7 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.get('/api/status', (_req,res) => res.json({mode:'demo',client:'未探测',connectsToPBS:false,cli:{state:'missing'}}));
+  app.get('/api/targets',(_req,res)=>res.json({targets:[]}));
   app.get('/api/tasks',(_req,res)=>res.json({tasks:[]}));
   app.get('/api/shares',(_req,res)=>res.json({shares:[]}));
   app.get('/api/scheduling',(_req,res)=>res.json({available:false,reason:'credential_unavailable'}));
