@@ -1,0 +1,9 @@
+[
+  {
+    "stepTitle": "清除应用自身数据",
+    "items": [
+      {"type":"tips","helpText":"卸载将永久删除本应用的备份目标、已保存凭据、任务、运行记录、日志、缓存和内部暂存。用户源文件、已恢复到共享的文件和 PBS 备份全部保留。取消卸载不会清除数据；升级保留应用数据。"},
+      {"type":"radio","field":"PB_UNINSTALL_CONFIRM","label":"确认永久删除应用数据","options":[{"label":"我确认清除本应用的全部自身数据","value":"delete"}],"rules":[{"required":true,"message":"请明确确认清除应用数据，或取消卸载。"}]}
+    ]
+  }
+]

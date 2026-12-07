@@ -1,2 +1,5 @@
 #!/bin/sh
-exit 0
+set -eu
+umask 077
+: "${TRIM_APPDEST:?}"
+exec /var/apps/nodejs_v22/target/bin/node "$TRIM_APPDEST/server/proxmox-backup-lifecycle.mjs" uninstall-init

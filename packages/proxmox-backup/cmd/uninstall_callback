@@ -1,2 +1,10 @@
-#!/bin/sh
-exit 0
+#!/bin/bash
+set -eu
+# target/home/etc/tmp may already have been removed by fnOS. No app imports,
+# lock files, logs or directory creation are allowed at this stage.
+[[ "${TRIM_APPNAME:-}" == proxmox-backup && "${TRIM_APP_STATUS:-}" == UNINSTALL && "${PB_UNINSTALL_CONFIRM:-}" == delete ]] || exit 1
+[[ "${TRIM_PKGVAR:-}" == /* && "$TRIM_PKGVAR" != / ]] || exit 1
+[[ -d "$TRIM_PKGVAR" && "$TRIM_PKGVAR" -ef /var/apps/proxmox-backup/var ]] || exit 1
+shopt -s nullglob dotglob
+PB_REMAINS=("$TRIM_PKGVAR"/*)
+[[ ${#PB_REMAINS[@]} == 0 ]]

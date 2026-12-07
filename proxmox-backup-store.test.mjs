@@ -110,10 +110,11 @@ test('directory identity replacement cannot redirect writes',async t=>{
   await assert.rejects(store.createTarget({...metadata,secret}),{code:'storage_unavailable'});
 });
 
-test('private SQLite denies an independent uid', {skip:process.platform!=='linux'||process.getuid()!==0?'Requires Linux root only to launch a separate unprivileged fixture uid':false},async t=>{
+test('private SQLite denies an independent uid', {skip:process.platform!=='linux'?'Independent uid permission probe requires isolated Linux':false},async t=>{
   const {store,dir}=await fixture(t);await store.createTarget({...metadata,secret});
   await chmod(dir,0o755);
   const {spawnSync}=await import('node:child_process');
-  const probe=spawnSync(process.execPath,['-e','require("fs").readFileSync(process.argv[1])',join(dir,'state/workflow.sqlite')],{uid:65534,gid:65534,encoding:'utf8'});
+  const args=['-e','require("fs").readFileSync(process.argv[1])',join(dir,'state/workflow.sqlite')];
+  const probe=process.getuid()===0?spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'}):spawnSync('sudo',['-n','-u','nobody',process.execPath,...args],{encoding:'utf8'});
   assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
 });
