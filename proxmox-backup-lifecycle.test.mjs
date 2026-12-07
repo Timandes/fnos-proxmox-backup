@@ -39,16 +39,17 @@ test('stop failure or root replacement prevents deletion',linux,async t=>{
  assert.equal(await fs.readFile(join(f.env.TRIM_PKGVAR+'-old','data'),'utf8'),'synthetic app data');
 });
 test('actual packaged init and callback honor cancellation, stop and retained-var verification',linux,async t=>{
- const f=await fixture(t),target=f.env.TRIM_APPDEST;await fs.mkdir(join(target,'server/bin'),{recursive:true});await fs.mkdir(join(target,'cmd'));
+ const f=await fixture(t),target=f.env.TRIM_APPDEST;await fs.mkdir(join(target,'server/bin'),{recursive:true});const metadata=join(f.dir,'metadata/cmd');await fs.mkdir(metadata,{recursive:true});
  // Relocate only dependency/mapping constants inside the isolated fixture copy;
  // production has no test path or environment bypass.
  let module=await fs.readFile('proxmox-backup-lifecycle.mjs','utf8');module=module.replace("mappingBase='/var/apps'",'mappingBase='+JSON.stringify(f.base));await fs.writeFile(join(target,'server/proxmox-backup-lifecycle.mjs'),module);
+ await fs.copyFile('proxmox-backup-service.mjs',join(target,'server/proxmox-backup-service.mjs'));
  await fs.copyFile('bin/pb-cleanup',join(target,'server/bin/pb-cleanup'));
- for(const name of ['main','uninstall_init','uninstall_callback']){let script=await fs.readFile('packages/proxmox-backup/cmd/'+name,'utf8');script=script.replaceAll('/var/apps/nodejs_v22/target/bin/node',process.execPath).replaceAll('/var/apps/proxmox-backup/var',join(f.app,'var'));await fs.writeFile(join(target,'cmd',name),script,{mode:0o700});}
+ for(const name of ['main','uninstall_init','uninstall_callback']){let script=await fs.readFile('packages/proxmox-backup/cmd/'+name,'utf8');script=script.replaceAll('/var/apps/nodejs_v22/target/bin/node',process.execPath).replaceAll('/var/apps/proxmox-backup/var',join(f.app,'var'));await fs.writeFile(join(metadata,name),script,{mode:0o700});}
  const env={PATH:process.env.PATH,...f.env};
- await assert.rejects(exec('/bin/bash',[join(target,'cmd/uninstall_init')],{env:{...env,PB_UNINSTALL_CONFIRM:'cancel'}}));assert.equal(await fs.readFile(join(f.env.TRIM_PKGVAR,'data'),'utf8'),'synthetic app data');
- await exec('/bin/bash',[join(target,'cmd/uninstall_init')],{env});
- const callback=join(f.dir,'uninstall_callback');await fs.copyFile(join(target,'cmd/uninstall_callback'),callback);
+ await assert.rejects(exec('/bin/bash',[join(metadata,'uninstall_init')],{env:{...env,PB_UNINSTALL_CONFIRM:'cancel'}}));assert.equal(await fs.readFile(join(f.env.TRIM_PKGVAR,'data'),'utf8'),'synthetic app data');
+ await exec('/bin/bash',[join(metadata,'uninstall_init')],{env});
+ const callback=join(f.dir,'uninstall_callback');await fs.copyFile(join(metadata,'uninstall_callback'),callback);
  await fs.rm(target,{recursive:true});for(const key of ['TRIM_PKGETC','TRIM_PKGHOME','TRIM_PKGTMP'])await fs.rm(f.env[key],{recursive:true});
  await exec('/bin/bash',[callback],{env});await fs.writeFile(join(f.env.TRIM_PKGVAR,'retained-secret'),'synthetic');await assert.rejects(exec('/bin/bash',[callback],{env}));
  for(const n of ['source','restored','pbs'])await fs.access(join(f.outside,n));
@@ -69,4 +70,12 @@ test('cleanup refuses a nested bind mount, including one on the same filesystem'
   assert.equal(await fs.readFile(join(f.env.TRIM_PKGVAR,'data'),'utf8'),'synthetic app data');
   for(const n of ['source','restored','pbs'])await fs.access(join(f.outside,n));
  }finally{await exec(prefix[0]??'umount',[...prefix.slice(1),...(prefix.length?['umount']:[]),mount]);}
+});
+
+
+test('cleanup refuses a bind mount on an application root before touching any sentinels',linux,async t=>{
+ const f=await fixture(t),prefix=process.getuid()===0?[]:['sudo','-n'];
+ try{await exec(prefix[0]??'mount',[...prefix.slice(1),...(prefix.length?['mount']:[]),'--bind',f.outside,f.env.TRIM_PKGVAR]);}catch{t.skip('Isolated runner does not permit synthetic root bind mount');return;}
+ try{const {uninstallApplication}=await import('./proxmox-backup-lifecycle.mjs');await assert.rejects(uninstallApplication({env:f.env,mappingBase:f.base,helperPath:resolve('bin/pb-cleanup'),stopService:async()=>{}}),{code:'uninstall_failed'});for(const n of ['source','restored','pbs'])assert.equal(await fs.readFile(join(f.outside,n),'utf8'),'preserve '+n);}
+ finally{await exec(prefix[0]??'umount',[...prefix.slice(1),...(prefix.length?['umount']:[]),f.env.TRIM_PKGVAR]);}
 });

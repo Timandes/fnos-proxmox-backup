@@ -26,25 +26,26 @@ export async function validateUninstallContext(env,{mappingBase='/var/apps'}={})
 export async function uninstallApplication({env,stopService,mappingBase,helperPath=fileURLToPath(new URL('./bin/pb-cleanup',import.meta.url))}){
  const context=await validateUninstallContext(env,{mappingBase});
  if(process.platform!=='linux'||typeof stopService!=='function')fail('uninstall_failed');
- const handles=[];
+ const handles=[],parents=[];
  try{
   for(const root of context.roots){
    const handle=await fs.open(root.path,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);handles.push(handle);
    const st=await handle.stat();if(st.dev!==root.dev||st.ino!==root.ino||st.uid!==process.getuid())fail('uninstall_failed');
   }
+  for(const root of context.roots)parents.push(await fs.open(dirname(root.path),constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW));
   await stopService();
   const rechecked=await validateUninstallContext(env,{mappingBase});
   for(let i=0;i<handles.length;i++)if(rechecked.roots[i].dev!==context.roots[i].dev||rechecked.roots[i].ino!==context.roots[i].ino)fail('uninstall_failed');
   await new Promise((resolve,reject)=>{
-   const child=spawn(helperPath,context.roots.map(r=>`${r.dev}:${r.ino}`),{shell:false,env:{LC_ALL:'C'},stdio:['ignore','ignore','ignore',...handles.map(h=>h.fd)]});
+   const child=spawn(helperPath,context.roots.map(r=>`${r.dev}:${r.ino}`),{shell:false,env:{LC_ALL:'C'},stdio:['ignore','ignore','ignore',...handles.map(h=>h.fd),...parents.map(h=>h.fd)]});
    child.once('error',reject);child.once('close',code=>code===0?resolve():reject(Error()));
   });
   for(let i=0;i<handles.length;i++){const root=context.roots[i],st=await fs.lstat(root.path);if(st.ino!==root.ino||st.dev!==root.dev||(await fs.readdir('/proc/self/fd/'+handles[i].fd)).length)fail('uninstall_failed');}
- }catch{fail('uninstall_failed');}finally{await Promise.all(handles.map(h=>h.close()));}
+ }catch{fail('uninstall_failed');}finally{await Promise.all([...handles,...parents].map(h=>h.close()));}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   if(process.argv[2]!=='uninstall-init')fail('uninstall_refused');
-  await uninstallApplication({env:process.env,stopService:()=>new Promise((resolve,reject)=>execFile(join(process.env.TRIM_APPDEST,'cmd/main'),['stop'],{shell:false,env:process.env,timeout:20000,maxBuffer:1024},error=>error?reject(Error()):resolve()))});
+  await uninstallApplication({env:process.env,stopService:()=>new Promise((resolve,reject)=>execFile(process.execPath,[fileURLToPath(new URL('./proxmox-backup-service.mjs',import.meta.url)),'stop'],{shell:false,env:process.env,timeout:20000,maxBuffer:1024},error=>error?reject(Error()):resolve()))});
  }catch(error){console.error(error.code==='uninstall_refused'?'Uninstall confirmation or application paths are invalid.':'Unable to stop the application or clear its private data.');process.exitCode=1;}
 }

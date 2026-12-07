@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {connectionOf,connectionFields,nameOf,relativePath,uuid,fail,only} from './proxmox-backup-model.mjs';
@@ -31,10 +32,11 @@ export async function readLegacyState(stateDir){
     ids.add(t.id);const connection=connectionOf(t.connection),key=JSON.stringify(connection);
     let targetId=byConnection.get(key);
     if(!targetId){targetId=randomUUID();byConnection.set(key,targetId);targets.push({id:targetId,name:'备份目标 '+(targets.length+1),connection,secret:null,revision:1,executionRevision:1});}
-    if(t.lastRun){const r=validateRun({...t.lastRun,taskId:t.id,trigger:t.lastRun.trigger??'manual'});history.set(r.id,r);}
-    return {id:t.id,name:nameOf(t.name),shareId:t.shareId,source:relativePath(t.source,{empty:true}),targetId,backupId:t.backupId,archive:t.archive,revision:1,schedule:{enabled:false}};
+    if(t.lastRun){const r=validateRun({...t.lastRun,taskId:t.id,trigger:t.lastRun.trigger??'manual'});if(history.has(r.id))fail('storage_unavailable',503);history.set(r.id,r);}
+    return {id:t.id,name:nameOf(t.name),shareId:t.shareId,source:relativePath(t.source,{empty:true}),targetId,backupId:t.backupId,archive:t.archive,revision:1,executionRevision:1,schedule:{enabled:false}};
   });
-  for(const r of runs){validateRun(r);if(history.has(r.id)&&history.get(r.id).taskId!==r.taskId)fail('storage_unavailable',503);history.set(r.id,r);}
+  const runIds=new Set();
+  for(const r of runs){validateRun(r);if(runIds.has(r.id)||history.has(r.id)&&!isDeepStrictEqual(history.get(r.id),r))fail('storage_unavailable',503);runIds.add(r.id);history.set(r.id,r);}
   for(const r of history.values()){
     if(!ids.has(r.taskId))fail('storage_unavailable',503);
     if(r.state==='running'){r.state='interrupted';r.detail='operation_interrupted';r.finishedAt=new Date(Math.max(Date.now(),Date.parse(r.startedAt))).toISOString();}

@@ -20,7 +20,7 @@ mkdir -p "$PB_SERVER/packages/proxmox-backup"
 cp -R "$PB_WORK/package/cmd" "$PB_WORK/package/wizard" "$PB_SERVER/packages/proxmox-backup/"
 cp -R "$PB_ROOT/test-fixtures" "$PB_SERVER/"
 PB_TESTS=()
-for PB_MODULE in connection gateway process files shares workflow workflow-gateway schedule history errors credentials scheduler-integration state-safety store migration targets targets-gateway lifecycle; do
+for PB_MODULE in connection gateway process files shares workflow workflow-gateway schedule history errors credentials scheduler-integration state-safety store migration targets targets-gateway lifecycle service; do
   PB_TEST="proxmox-backup-$PB_MODULE.test.mjs"
   cp "$PB_ROOT/$PB_TEST" "$PB_SERVER/$PB_TEST"
   PB_TESTS+=("$PB_TEST")

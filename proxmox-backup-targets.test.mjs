@@ -48,3 +48,13 @@ test('active execution blocks target mutation and all deletion actions',linux,as
  for(const action of [()=>w.updateTarget(1000,target.id,{...targetBody,expectedRevision:target.revision}),()=>w.deleteTask(1000,task.id,{expectedRevision:task.expectedRevision}),()=>w.deleteRun(1000,task.id,'unused',{expectedRevision:task.expectedRevision})])await assert.rejects(action(),{code:'operation_busy'});
  await rm(join(f.store,'hold'));await pending;
 });
+
+test('independent vault cleanup failure leaves task metadata and cascade records unchanged',async t=>{
+ const f=await fixture(t,{credentials:{capabilities:async()=>({available:false}),remove:async()=>{throw Error('synthetic removal fault');}}}),w=f.workflow,a=await w.createTarget(1000,targetBody),task=await w.create(1000,{name:'Keep',shareId:'share-test',source:'',targetId:a.id});
+ await assert.rejects(w.deleteTask(1000,task.id,{expectedRevision:task.expectedRevision}));assert.equal((await w.list()).length,1);
+ await assert.rejects(w.update(1000,task.id,{name:'Unsaved',shareId:task.shareId,source:'',targetId:a.id,expectedRevision:task.expectedRevision}));assert.equal((await w.list())[0].name,'Keep');
+});
+test('a normal platform temporary parent can host a private managed child',async t=>{
+ const f=await fixture(t);const {mkdir,chmod,stat}=await import('node:fs/promises');const temp=join(f.dir,'platform-tmp');await mkdir(temp,{mode:0o755});await chmod(temp,0o755);
+ const {createWorkflow}=await import('./proxmox-backup-workflow.mjs');const w=createWorkflow({stateDir:join(f.dir,'other-state'),tempDir:temp,shares:f.shares});assert.deepEqual(await w.list(),[]);assert.equal((await stat(join(temp,'proxmox-backup-private'))).mode&0o777,0o700);
+});

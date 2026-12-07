@@ -118,3 +118,17 @@ test('private SQLite denies an independent uid', {skip:process.platform!=='linux
   const probe=process.getuid()===0?spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'}):spawnSync('sudo',['-n','-u','nobody',process.execPath,...args],{encoding:'utf8'});
   assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
 });
+
+test('returning to a previous source does not revive a historical successful configuration',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));
+ await store.upsertRun(run(task.id,(await store.resolveTask(task.id)).configurationKey));
+ let changed=await store.updateTask(task.id,{...taskBody(a.id),source:'other',expectedRevision:task.expectedRevision});
+ changed=await store.updateTask(task.id,{...taskBody(a.id),expectedRevision:changed.expectedRevision});assert.equal(changed.state,'idle');assert.equal(changed.lastRun,undefined);
+});
+test('public list and stale metadata queries do not select stored plaintext secrets',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret});await store.createTask(taskBody(a.id));
+ const {DatabaseSync}=await import('node:sqlite'),prepare=DatabaseSync.prototype.prepare,queries=[];
+ DatabaseSync.prototype.prepare=function(sql){queries.push(sql);return prepare.call(this,sql);};
+ try{await store.listTasks();await store.listTargets();}finally{DatabaseSync.prototype.prepare=prepare;}
+ for(const q of queries.filter(q=>/FROM targets/i.test(q))){assert(!/SELECT\s+\*/i.test(q));assert(!/[, ]secret[, ]/i.test(q.replace(/secret IS NOT NULL/g,'')));}
+});

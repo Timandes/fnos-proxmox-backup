@@ -27,19 +27,19 @@ export function RunHistory({runs = []}) {
   </div>;
 }
 
-function enablementReason(task) {
+function enablementReason(task,target=task.connection) {
   if (!task.manualBackupAt) return '请先使用当前配置完成一次成功手动备份，再启用定时。';
-  if (task.connection?.authMethod !== 'token') return '定时执行只支持专用 Token，请修改任务连接并重新完成手动备份。';
-  if (typeof task.connection?.namespace !== 'string' || !task.connection.namespace.trim()) {
+  if (target?.authMethod !== 'token') return '定时执行只支持专用 Token，请修改任务连接并重新完成手动备份。';
+  if (typeof target?.namespace !== 'string' || !target.namespace.trim()) {
     return '定时执行需要专用 Token 与非空命名空间，以便核验最小权限和任务作用域。';
   }
   return '';
 }
 
-export function ScheduleControls({task, capability, disabled = false, secure, onSubmit, onDisable}) {
+export function ScheduleControls({task, target, capability, disabled = false, secure, onSubmit, onDisable}) {
   const schedule = task.schedule ?? {enabled:false};
   const busy = disabled || task.state === 'running';
-  const reason = enablementReason(task);
+  const reason = enablementReason(task,target);
   return <div className="pb-schedule-controls">
     <h4>每日定时备份</h4>
     <p>默认关闭；启用后每天按明确选择的时区执行一次。夏令时跳过不存在的当地时间；重复时刻仅取首次。</p>

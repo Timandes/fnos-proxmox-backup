@@ -112,7 +112,7 @@ with tarfile.open(args.package, "r:*") as package:
         assert b"Apache License" in read(app, "server/licenses/Apache-2.0.txt")
         read(app, "server/proxmox-backup-gateway.mjs")
         read(app, "server/proxmox-backup-connection.mjs")
-        for module in ("workflow", "files", "shares", "process", "history", "errors", "schedule", "credentials", "task-revision", "model", "store", "migration", "lifecycle"):
+        for module in ("workflow", "files", "shares", "process", "history", "errors", "schedule", "credentials", "task-revision", "model", "store", "migration", "lifecycle", "service"):
             read(app, f"server/proxmox-backup-{module}.mjs")
         helper = read(app, "server/bin/pb-publish")
         assert helper[:4] == b"\x7fELF" and helper[18:20] == b"\x3e\x00", "publish helper must be Linux x86-64"

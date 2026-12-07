@@ -76,7 +76,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
  const store=createStateStore({stateDir,clock});
  let initializing,busy=false,ticking=false,stopped=false;
  const lifetime=new AbortController(),controllers=new Set(),pendingOccurrences=new Map();
- const tempRoot=tempDir??(stateDir&&join(stateDir,'tmp'));
+ let tempRoot=tempDir??(stateDir&&join(stateDir,'tmp'));
  const stamp=()=>new Date(clock()).toISOString();
  const boundedSignal=signal=>AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(timeout)]);
  const authorized=(uid,signal)=>(path,access)=>{if(signal.aborted)fail('operation_interrupted',409);return shares.authorize(uid,path,access);};
@@ -93,6 +93,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
   initializing=(async()=>{
    await store.init();
    if(!tempRoot||!isAbsolute(tempRoot))fail('workflow_unavailable',503);
+   if(tempDir){const parent=await realpath(tempDir),st=await lstat(parent);if(!st.isDirectory()||st.uid!==process.getuid())fail('storage_unavailable',503);tempRoot=join(parent,'proxmox-backup-private');}
    const made=await mkdir(tempRoot,{recursive:true,mode:0o700});if(made)await chmod(tempRoot,0o700);
    const st=await lstat(tempRoot);if(!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o7777)!==0o700)fail('storage_unavailable',503);
    credentials??=createCredentialVault({stateDir:join(await realpath(stateDir),'credentials')});
@@ -156,8 +157,8 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
    });
   },
   async create(uid,body){return exclusive(async()=>{const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');return store.createTask(body);});},
-  async update(uid,id,body){return exclusive(async()=>{requireRevision(await find(id),body);const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');const task=await store.updateTask(id,body);if(!task.schedule.enabled)await credentials.remove(id);return task;});},
-  async deleteTask(uid,id,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(async()=>{const result=await store.deleteTask(id,body.expectedRevision);await credentials.remove(id);return result;});},
+  async update(uid,id,body){return exclusive(async()=>{requireRevision(await find(id),body);const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');await credentials.remove(id);return store.updateTask(id,body);});},
+  async deleteTask(uid,id,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(async()=>{requireRevision(await find(id),body);await credentials.remove(id);return store.deleteTask(id,body.expectedRevision);});},
   async deleteRun(uid,id,runId,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(()=>store.deleteRun(id,runId,body.expectedRevision));},
   async scheduling(){await init();const available=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available,reason:available?undefined:'credential_unavailable'};},
   async configureSchedule(uid,id,body){return exclusive(async()=>{

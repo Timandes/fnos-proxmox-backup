@@ -12,9 +12,10 @@ export function relativePath(value,{empty=false}={}){
 }
 export const connectionFields=['host','port','datastore','namespace','authMethod','tokenId','username','fingerprint'];
 export function connectionOf(value){
-  const c=Object.fromEntries(connectionFields.filter(k=>value[k]!==undefined).map(k=>[k,value[k]]));
+  const normalized={...value,namespace:value.namespace??'',authMethod:value.authMethod??'token',fingerprint:value.fingerprint??''};
+  const c=Object.fromEntries(connectionFields.filter(k=>normalized[k]!==undefined).map(k=>[k,normalized[k]]));
   if(!parseConnection({...c,secret:'validation-only'}))fail('invalid_connection');
-  c.host=c.host.toLowerCase();c.namespace??='';c.authMethod??='token';c.fingerprint=(c.fingerprint??'').toLowerCase();
+  c.host=c.host.toLowerCase();c.fingerprint=c.fingerprint.toLowerCase();
   return c;
 }
 export function validateTarget(body,{old}={}){
@@ -31,7 +32,7 @@ export function validateTask(body){
   return {name:nameOf(body.name),shareId:body.shareId,source:relativePath(body.source,{empty:true}),targetId:body.targetId};
 }
 export const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export const executionKey=(task,target)=>digest([task.id,task.shareId,task.source,task.targetId,target.executionRevision]);
+export const executionKey=(task,target)=>digest([task.id,task.shareId,task.source,task.targetId,task.executionRevision,target.executionRevision]);
 export const taskExpected=(task,target)=>digest([task.id,task.name,task.shareId,task.source,task.targetId,task.revision,target.revision]);
 export const targetSummary=t=>`${t.connection.host}:${t.connection.port} · ${t.connection.datastore} / ${t.connection.namespace||'根命名空间'}`;
 export function validateStoredRun(value){

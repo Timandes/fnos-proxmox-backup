@@ -8,6 +8,7 @@ const messages = {
   certificate_untrusted:'服务器证书不受信任，请独立核对指纹。',
   resource_not_found:'目标存储位置不存在。',
   network_error:'无法连接目标服务器。',
+  metadata_changed:'任务与目标的版本不同步，请刷新后重新确认。',
   target_not_found:'备份目标不存在，请刷新。',
   target_changed:'备份目标已变化，请刷新后重新确认。',
   target_in_use:'目标有关联任务，禁止删除。',

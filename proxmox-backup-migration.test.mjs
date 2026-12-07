@@ -25,3 +25,14 @@ test('invalid and orphan legacy history leaves original bytes untouched and publ
   const {createStateStore}=await import('./proxmox-backup-store.mjs');await assert.rejects(createStateStore({stateDir:path}).init(),{code:'storage_unavailable'});
   assert.equal(await readFile(join(path,'tasks.json'),'utf8'),original);await assert.rejects(readFile(join(path,'workflow.sqlite')),{code:'ENOENT'});
 });
+
+test('equivalent default fields deduplicate and duplicate source run identities are refused',async t=>{
+ const path=await fixture(t),ids=[randomUUID(),randomUUID()],rows=ids.map(legacy);delete rows[0].connection;
+ rows[0].connection={host:connection.host,port:8007,datastore:'main',tokenId:connection.tokenId,fingerprint:''};rows[1].connection={...connection,namespace:''};
+ await writeFile(join(path,'tasks.json'),JSON.stringify(rows),{mode:0o600});const {createStateStore}=await import('./proxmox-backup-store.mjs'),store=createStateStore({stateDir:path});t.after(()=>store.close());assert.equal((await store.listTargets()).length,1);
+ const other=await fixture(t),id=randomUUID(),r={id:randomUUID(),taskId:id,kind:'backup',trigger:'manual',state:'succeeded',startedAt:'2030-01-01T00:00:00.000Z',finishedAt:'2030-01-01T00:00:01.000Z'};
+ await writeFile(join(other,'tasks.json'),JSON.stringify([legacy(id)]),{mode:0o600});await writeFile(join(other,'runs.json'),JSON.stringify([r,r]),{mode:0o600});await assert.rejects(createStateStore({stateDir:other}).init(),{code:'storage_unavailable'});
+});
+test('missing database with retained migration backups cannot silently create an empty store',async t=>{
+ const path=await fixture(t);await writeFile(join(path,'tasks.json.migrated'),'[]',{mode:0o600});const {createStateStore}=await import('./proxmox-backup-store.mjs');await assert.rejects(createStateStore({stateDir:path}).init(),{code:'storage_unavailable'});
+});

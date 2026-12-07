@@ -24,7 +24,7 @@ def pack(members):
 elf=bytearray(20);elf[:4]=b'\x7fELF';elf[18:20]=b'\x3e\x00'
 app=[regular('ui/config',json.dumps({'.url':{'proxmox-backup.main':{'gatewayPrefix':'/app/proxmox-backup','url':'/app/proxmox-backup','gatewaySocket':'proxmox-backup.sock','allUsers':False}}})),regular('server/licenses/Apache-2.0.txt','Apache License'),regular('server/dist-fnos/index.html','<main>fixture</main>'),regular('server/dist-fnos/assets/index.js','测试连接 CLI 版本探测'),regular('server/node_modules/express/package.json','{"name":"express"}')]
 for size in (64,256):app.append(regular('ui/images/icon_'+str(size)+'.png',b'\x89PNG\r\n\x1a\n'))
-for name in ('gateway','connection','workflow','files','shares','process','history','errors','schedule','credentials','task-revision','model','store','migration','lifecycle'):
+for name in ('gateway','connection','workflow','files','shares','process','history','errors','schedule','credentials','task-revision','model','store','migration','lifecycle','service'):
  if name!=option.get('missing'):app.append(regular('server/proxmox-backup-'+name+'.mjs','export const fixture=true;'))
 for name in ('pb-cli','pb-publish','pb-cleanup'):
  if name==option.get('missing'):continue
@@ -54,7 +54,7 @@ test('reads back the complete production module set and safely extracts it for e
 });
 
 test('rejects a package missing any new production backend module',async t=>{
-  for(const missing of ['history','errors','schedule','credentials','task-revision','store','model','migration','lifecycle','pb-cleanup','wizard']){
+  for(const missing of ['history','errors','schedule','credentials','task-revision','store','model','migration','lifecycle','pb-cleanup','wizard','service']){
     const {fpk}=await fixture(t,{missing});assert.notEqual(check(fpk).status,0,missing+' is required');
   }
 });
