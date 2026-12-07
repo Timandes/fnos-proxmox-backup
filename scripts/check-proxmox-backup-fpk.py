@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -123,6 +124,8 @@ with tarfile.open(args.package, "r:*") as package:
         cleanup=read(app,"server/bin/pb-cleanup")
         assert cleanup[:4]==b'\x7fELF' and cleanup[18:20]==b'\x3e\x00'
         assert next(m for m in app if m.name.removeprefix('./')=='server/bin/pb-cleanup').mode & 0o777 == 0o700
+        abi=lambda data:max((tuple(map(int,m)) for m in re.findall(rb'GLIBC_(\d+)\.(\d+)',data)),default=(0,0))
+        assert abi(cleanup)<=max(abi(helper),abi(launcher)), 'cleanup helper raises the native runtime ABI requirement'
         read(app, "server/dist-fnos/index.html")
         assert any("测试连接".encode() in read(app, n) for n in (m.name.removeprefix("./") for m in app) if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
         assert json.loads(read(app, "server/node_modules/express/package.json"))["name"] == "express"

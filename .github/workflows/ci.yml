@@ -34,6 +34,7 @@ jobs:
       - name: Backend, gateway, UI and native helper regressions
         run: npm test
       - name: Install locked isolated browser tools
+        timeout-minutes: 8
         run: |
           npm ci --prefix scripts/browser-tools --ignore-scripts
           scripts/browser-tools/node_modules/.bin/playwright install --with-deps chromium

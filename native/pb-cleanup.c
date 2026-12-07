@@ -3,8 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/stat.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -15,6 +14,21 @@ static int identity(int fd, const char *name, struct statx *s) {
     if (statx(fd, name, AT_SYMLINK_NOFOLLOW | (name[0] ? 0 : AT_EMPTY_PATH),
               STATX_TYPE | STATX_INO | STATX_MNT_ID, s) != 0) return -1;
     return (s->stx_mask & STATX_MNT_ID) ? 0 : -1;
+}
+/* Keep the existing native ABI floor: GNU scanf/strto* on new build
+ * hosts can redirect to GLIBC_2.38 C23 symbols. Parse fixed FD identities
+ * locally with checked decimal arithmetic instead. */
+static int number(const char **cursor, unsigned long long *out, char end) {
+    const char *p=*cursor;
+    unsigned long long value=0;
+    if (*p<'0' || *p>'9') return -1;
+    while (*p>='0' && *p<='9') {
+        unsigned digit=(unsigned)(*p-'0');
+        if (value>(ULLONG_MAX-digit)/10) return -1;
+        value=value*10+digit; p++;
+    }
+    if (*p!=end) return -1;
+    *cursor=p+(end?1:0); *out=value; return 0;
 }
 static int same(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
@@ -57,9 +71,9 @@ int main(int argc, char **argv) {
     struct stat roots[4];
     struct statx ids[4];
     for (int i=0;i<4;i++) {
-        unsigned long long device,inode; char tail;
+        unsigned long long device=0,inode=0; const char *cursor=argv[i+1];
         struct stat parent; struct statx parent_id;
-        if (sscanf(argv[i+1],"%llu:%llu%c",&device,&inode,&tail)!=2 ||
+        if (number(&cursor,&device,':')!=0 || number(&cursor,&inode,0)!=0 ||
             fstat(i+3,&roots[i])!=0 || !S_ISDIR(roots[i].st_mode) || roots[i].st_uid!=geteuid() ||
             (unsigned long long)roots[i].st_dev!=device || (unsigned long long)roots[i].st_ino!=inode ||
             identity(i+3,"",&ids[i])!=0 || fstat(i+7,&parent)!=0 || !S_ISDIR(parent.st_mode) ||

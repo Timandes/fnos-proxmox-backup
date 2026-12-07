@@ -28,7 +28,7 @@ for name in ('gateway','connection','workflow','files','shares','process','histo
  if name!=option.get('missing'):app.append(regular('server/proxmox-backup-'+name+'.mjs','export const fixture=true;'))
 for name in ('pb-cli','pb-publish','pb-cleanup'):
  if name==option.get('missing'):continue
- app.append(regular('server/bin/'+name,bytes(elf),0o700))
+ app.append(regular('server/bin/'+name,bytes(elf)+(b'GLIBC_9.99' if name=='pb-cleanup' and option.get('newer_abi') else b''),0o700))
 if option.get('bad_app'):
  name,kind=option['bad_app'];app.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
 manifest='appname=proxmox-backup\nversion=0.3.0\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
@@ -89,4 +89,9 @@ test('rejects runtime databases, journals and credential artifacts inside the pa
  for(const name of ['server/workflow.sqlite','server/workflow.sqlite-journal','server/tasks.json.migrated','server/private.key','server/cache/credentials.json']){
   const {fpk}=await fixture(t,{bad_app:[name,'file']});assert.notEqual(check(fpk).status,0,name);
  }
+});
+
+
+test('rejects a cleanup helper with a newer runtime ABI than the existing native helpers',async t=>{
+ const {fpk}=await fixture(t,{newer_abi:true});assert.notEqual(check(fpk).status,0);
 });
