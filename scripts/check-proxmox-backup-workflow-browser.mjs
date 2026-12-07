@@ -175,6 +175,7 @@ if(args[0]==='backup'){
   await context.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(![httpOrigin,httpsOrigin].includes(url.origin)){externalRequests++;return route.abort();}
+    if(req.method()==='POST'&&url.pathname.endsWith('/schedule')&&req.postDataJSON().enabled){assert.equal(req.postDataJSON().secret,secret);assert.equal(await page.getByLabel('定时专用 Token 密钥',{exact:true}).inputValue(),'');}
     if(req.method()==='POST'&&/\/api\/tasks\/[^/]+\/(backup|snapshots|restore)$/.test(url.pathname)){
       const body=req.postDataJSON();assert(!Object.hasOwn(body,'secret'));assert(!Object.hasOwn(body,'connection'));assert.match(body.expectedRevision,/^[a-f0-9]{64}$/);operationChecks.push(url.pathname);
     }
@@ -191,8 +192,10 @@ if(args[0]==='backup'){
   async function closePanel(){if(await page.locator('.panel').count())await page.getByRole('button',{name:'关闭操作面板',exact:true}).click();}
   async function nav(name){await closePanel();await page.getByRole('button',{name,exact:true}).click();}
   async function saveTarget(){
-    if((await app.locals.workflow.list()).length&&await page.getByRole('button',{name:'保存目标',exact:true}).count()){await page.getByRole('button',{name:'保存目标',exact:true}).click();}
-    const [response]=await Promise.all([page.waitForResponse(r=>/\/api\/targets(?:\/[^/]+)?$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST'),page.getByRole('button',{name:/^(保存目标|确认更新目标)$/,exact:true}).click()]);
+    const waiting=page.waitForResponse(r=>/\/api\/targets(?:\/[^/]+)?$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST');
+    await page.getByRole('button',{name:'保存目标',exact:true}).click();
+    if(await page.getByRole('button',{name:'确认更新目标',exact:true}).count())await page.getByRole('button',{name:'确认更新目标',exact:true}).click();
+    const response=await waiting;
     assert(response.ok());const {target}=await response.json();assert(!JSON.stringify(target).includes(secret));await page.getByText('备份目标已保存。',{exact:true}).waitFor();return target;
   }
   async function editTarget({name,namespace,credential}={}){
@@ -233,10 +236,12 @@ if(args[0]==='backup'){
   const createButton=page.getByRole('button',{name:'＋ 新建目标',exact:true});await createButton.hover();assert.deepEqual(await createButton.evaluate(el=>[getComputedStyle(el).backgroundColor,getComputedStyle(el).color]),['rgb(18, 61, 168)','rgb(255, 255, 255)']);
   await createButton.click();await page.getByLabel('目标名称',{exact:true}).fill('合成资料备份库');await page.getByLabel('任务主机',{exact:true}).fill('backup.invalid');await page.getByLabel('任务数据存储',{exact:true}).fill('synthetic');await page.getByLabel('任务 Namespace',{exact:true}).fill('browser/fixture');await page.getByLabel('任务令牌标识',{exact:true}).fill('tester@pbs!gui');await page.getByText('TLS 信任：系统 CA / 可选证书指纹',{exact:true}).click();await page.getByLabel('任务证书指纹（SHA-256，可选）',{exact:true}).fill(fingerprint);await page.getByLabel('目标凭据',{exact:true}).fill(secret);
   let target=await saveTarget();await noLeaks();await page.reload();await page.getByRole('button',{name:'备份目标',exact:true}).click();await page.getByRole('button',{name:'编辑目标',exact:true}).click();assert.equal(await page.getByLabel('目标凭据',{exact:true}).count(),0);await page.getByLabel('目标名称',{exact:true}).fill('合成资料备份库（已编辑）');target=await saveTarget();assert(!Object.hasOwn(targetWrites.at(-1),'secret'));
+  await nav('备份目标');await page.getByRole('button',{name:'编辑目标',exact:true}).click();await page.getByLabel('任务令牌标识',{exact:true}).fill('different@pbs!gui');assert(await page.getByLabel('目标凭据',{exact:true}).evaluate(el=>el.required));await closePanel();await page.getByRole('button',{name:'放弃修改',exact:true}).click();
   target=await editTarget({namespace:'browser/edited'});
   await page.getByRole('button',{name:'测试连接',exact:true}).click();await page.getByText('连接成功，已验证目标存储位置。',{exact:true}).waitFor();assert.equal(await page.locator('input[type=password]').count(),0);await noLeaks();
   await nav('备份任务');await page.getByRole('button',{name:'＋ 新建任务',exact:true}).click();await page.getByLabel('任务名称',{exact:true}).fill('合成文件验收');await page.getByLabel('来源共享',{exact:true}).selectOption('synthetic-source');await page.getByLabel('来源相对路径',{exact:true}).fill('source');await page.getByRole('button',{name:'下一步',exact:true}).click();await page.getByLabel('任务备份目标',{exact:true}).selectOption(target.id);assert.equal(await page.locator('.panel input[name=host]').count(),0);await page.getByRole('button',{name:'下一步',exact:true}).click();
   const [created]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks'&&r.request().method()==='POST'),page.getByRole('button',{name:'保存任务',exact:true}).click()]);assert.equal(created.status(),201);const {task}=await created.json();assert.equal(task.connection,undefined);assert.equal(task.targetId,target.id);await page.getByText('任务已保存，尚未执行备份。',{exact:true}).waitFor();
+  target=await editTarget({name:'关联任务的资料备份库'});
   await nav('备份目标');await page.getByRole('button',{name:'删除目标',exact:true}).click();await page.getByText('此目标有关联任务，禁止删除。请先删除任务或修改其目标。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'确认删除',exact:true}).count(),0);
   await closePanel();await editTask(page,{name:'已编辑任务',source:'edited-source'});await finishEdit(page);assert.equal((await app.locals.workflow.list())[0].backupId,task.backupId);
   // Stale drafts across tabs are cleared on refresh; POST also guards without refresh.
