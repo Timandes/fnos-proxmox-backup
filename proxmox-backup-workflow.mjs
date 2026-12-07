@@ -157,7 +157,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
    });
   },
   async create(uid,body){return exclusive(async()=>{const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');return store.createTask(body);});},
-  async update(uid,id,body){return exclusive(async()=>{requireRevision(await find(id),body);const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');await credentials.remove(id);return store.updateTask(id,body);});},
+  async update(uid,id,body){return exclusive(async()=>{const previous=await find(id);requireRevision(previous,body);const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');if(!previous.schedule.enabled||data.source!==previous.source||data.shareId!==previous.shareId||data.targetId!==previous.targetId)await credentials.remove(id);return store.updateTask(id,body);});},
   async deleteTask(uid,id,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(async()=>{requireRevision(await find(id),body);await credentials.remove(id);return store.deleteTask(id,body.expectedRevision);});},
   async deleteRun(uid,id,runId,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(()=>store.deleteRun(id,runId,body.expectedRevision));},
   async scheduling(){await init();const available=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available,reason:available?undefined:'credential_unavailable'};},

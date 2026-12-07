@@ -76,6 +76,6 @@ test('cleanup refuses a nested bind mount, including one on the same filesystem'
 test('cleanup refuses a bind mount on an application root before touching any sentinels',linux,async t=>{
  const f=await fixture(t),prefix=process.getuid()===0?[]:['sudo','-n'];
  try{await exec(prefix[0]??'mount',[...prefix.slice(1),...(prefix.length?['mount']:[]),'--bind',f.outside,f.env.TRIM_PKGVAR]);}catch{t.skip('Isolated runner does not permit synthetic root bind mount');return;}
- try{const {uninstallApplication}=await import('./proxmox-backup-lifecycle.mjs');await assert.rejects(uninstallApplication({env:f.env,mappingBase:f.base,helperPath:resolve('bin/pb-cleanup'),stopService:async()=>{}}),{code:'uninstall_failed'});for(const n of ['source','restored','pbs'])assert.equal(await fs.readFile(join(f.outside,n),'utf8'),'preserve '+n);}
+ try{let stopped=false;const {uninstallApplication}=await import('./proxmox-backup-lifecycle.mjs');await assert.rejects(uninstallApplication({env:f.env,mappingBase:f.base,helperPath:resolve('bin/pb-cleanup'),stopService:async()=>{stopped=true;}}),{code:'uninstall_failed'});assert.equal(stopped,false);for(const n of ['source','restored','pbs'])assert.equal(await fs.readFile(join(f.outside,n),'utf8'),'preserve '+n);}
  finally{await exec(prefix[0]??'umount',[...prefix.slice(1),...(prefix.length?['umount']:[]),f.env.TRIM_PKGVAR]);}
 });

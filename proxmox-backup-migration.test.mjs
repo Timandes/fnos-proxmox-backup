@@ -36,3 +36,11 @@ test('equivalent default fields deduplicate and duplicate source run identities 
 test('missing database with retained migration backups cannot silently create an empty store',async t=>{
  const path=await fixture(t);await writeFile(join(path,'tasks.json.migrated'),'[]',{mode:0o600});const {createStateStore}=await import('./proxmox-backup-store.mjs');await assert.rejects(createStateStore({stateDir:path}).init(),{code:'storage_unavailable'});
 });
+
+test('an interrupted legacy archive step resumes without reimporting or losing records',async t=>{
+ const path=await fixture(t),id=randomUUID(),bytes=JSON.stringify([legacy(id)]);await writeFile(join(path,'tasks.json'),bytes,{mode:0o600});
+ const {createStateStore}=await import('./proxmox-backup-store.mjs'),fs=await import('node:fs/promises');const rename=fs.default.rename;
+ fs.default.rename=async(from,to)=>{if(from.endsWith('/tasks.json'))throw Object.assign(new Error('synthetic archive fault'),{code:'EIO'});return rename(from,to);};
+ try{await assert.rejects(createStateStore({stateDir:path}).init(),{code:'storage_unavailable'});}finally{fs.default.rename=rename;}
+ assert.equal(await readFile(join(path,'tasks.json'),'utf8'),bytes);const store=createStateStore({stateDir:path});t.after(()=>store.close());assert.equal((await store.listTasks())[0].id,id);assert.equal(await readFile(join(path,'tasks.json.migrated'),'utf8'),bytes);
+});

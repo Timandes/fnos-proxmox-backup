@@ -51,16 +51,22 @@ static int walk(int fd, dev_t device, unsigned long long mount, int remove_entri
     return result;
 }
 int main(int argc, char **argv) {
+    int roots_only = argc==6 && strcmp(argv[1],"--roots")==0;
+    if (roots_only) { argv++; argc--; }
     if (argc!=5) return 1;
     struct stat roots[4];
     struct statx ids[4];
     for (int i=0;i<4;i++) {
         unsigned long long device,inode; char tail;
+        struct stat parent; struct statx parent_id;
         if (sscanf(argv[i+1],"%llu:%llu%c",&device,&inode,&tail)!=2 ||
             fstat(i+3,&roots[i])!=0 || !S_ISDIR(roots[i].st_mode) || roots[i].st_uid!=geteuid() ||
             (unsigned long long)roots[i].st_dev!=device || (unsigned long long)roots[i].st_ino!=inode ||
-            identity(i+3,"",&ids[i])!=0 || walk(i+3,roots[i].st_dev,ids[i].stx_mnt_id,0,0)!=0) return 1;
+            identity(i+3,"",&ids[i])!=0 || fstat(i+7,&parent)!=0 || !S_ISDIR(parent.st_mode) ||
+            identity(i+7,"",&parent_id)!=0 || parent.st_dev!=roots[i].st_dev || parent_id.stx_mnt_id!=ids[i].stx_mnt_id ||
+            (!roots_only && walk(i+3,roots[i].st_dev,ids[i].stx_mnt_id,0,0)!=0)) return 1;
     }
+    if (roots_only) return 0;
     for (int i=0;i<4;i++) if (walk(i+3,roots[i].st_dev,ids[i].stx_mnt_id,1,0)!=0 || fsync(i+3)!=0) return 1;
     return 0;
 }
