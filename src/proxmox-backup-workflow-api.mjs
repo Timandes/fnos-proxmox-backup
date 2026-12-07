@@ -1,4 +1,19 @@
 const messages = {
+  connection_failed:'连接失败，请核对目标配置、凭据和网络。',
+  connection_timeout:'连接测试超时。',
+  authentication_failed:'目标认证失败，请编辑目标凭据。',
+  permission_denied:'服务器拒绝访问，请检查目标权限。',
+  certificate_expired:'服务器证书已过期。',
+  certificate_mismatch:'服务器证书指纹不匹配。',
+  certificate_untrusted:'服务器证书不受信任，请独立核对指纹。',
+  resource_not_found:'目标存储位置不存在。',
+  network_error:'无法连接目标服务器。',
+  target_not_found:'备份目标不存在，请刷新。',
+  target_changed:'备份目标已变化，请刷新后重新确认。',
+  target_in_use:'目标有关联任务，禁止删除。',
+  credential_missing:'目标尚未配置凭据，请编辑备份目标。',
+  runtime_unsupported:'需要 Node.js 22.13 或更新的 22 系列版本。',
+  run_not_found:'运行记录不存在，请刷新。',
   invalid_task: '任务信息不完整或格式不正确。',
   invalid_connection: '任务连接参数格式不正确，请检查填写内容。',
   invalid_path: '请填写共享内的有效相对路径。',
@@ -13,11 +28,11 @@ const messages = {
   platform_unsupported: '当前系统不支持安全的共享目录操作。',
   cli_unavailable: '本地 CLI 不可用或版本不匹配。',
   cli_failed: 'CLI 执行失败，请检查连接、证书、凭据和服务器权限。',
-  cli_auth_failed: '认证失败，请检查本次凭据或重新配置专用 Token。',
+  cli_auth_failed: '认证失败，请检查目标凭据或重新配置专用 Token。',
   cli_permission_denied: '服务器权限不足，请核对该任务命名空间的授权。',
   cli_tls_failed: 'TLS 校验失败，请独立核对证书或指纹；不会跳过验证。',
   cli_connect_failed: '无法连接备份服务器，请检查地址、网络和服务状态。',
-  credential_unavailable: '安全凭据服务不可用，定时执行保持关闭；不会保存明文密钥。',
+  credential_unavailable: '独立定时凭据服务不可用，定时执行保持关闭。',
   token_scope_unverified: '无法验证专用 Token 的最小权限或任务绑定，定时执行已停止。',
   manual_backup_required: '请先用当前配置完成一次成功的手动备份，再启用定时。',
   invalid_schedule: '请选择有效的每日时间和明确的 IANA 时区。',
@@ -68,7 +83,7 @@ export async function workflowRequest(path, {method = 'GET', body, secure = fals
   } catch {
     throw failure('transport_failed');
   }
-  if (!response.ok) throw failure(result?.error);
+  if (!response.ok) throw failure(result?.error??result?.detail??result?.state);
   return result;
 }
 

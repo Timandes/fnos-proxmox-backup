@@ -34,7 +34,7 @@ test('initial production workspace offers navigation without auto-opening forms 
     assert.equal(exists,true,'Production task workspace is missing');
     const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');
     const html=renderToStaticMarkup(React.createElement(BackupApp,{secure:false,embedded:false}));
-    assert.match(html,/主导航/);assert.match(html,/备份任务/);assert.match(html,/快照与恢复/);assert.match(html,/连接设置/);
+    assert.match(html,/主导航/);assert.match(html,/备份任务/);assert.match(html,/快照与恢复/);assert.match(html,/备份目标/);assert.match(html,/应用状态/);
     assert(!html.includes('<form'));assert(!html.includes('type="password"'));assert(!html.includes('aria-label="操作面板"'));
     assert.match(html,/HTTPS/);
   }finally{await vite.close();}
@@ -62,4 +62,22 @@ test('restore run details identify the actual archive, snapshot and new relative
     const html=renderToStaticMarkup(React.createElement(subject.RunDetail,{run:{kind:'restore',trigger:'manual',state:'succeeded',snapshot:'host/one/2026-12-06T00:00:00Z',archive:'data.pxar',shareId:'destination',destination:'Projects-restored'},shares:[{id:'destination',label:'Restore'}]}));
     for(const value of ['host/one/2026-12-06T00:00:00Z','data.pxar','Restore','Projects-restored'])assert(html.includes(value));
   }finally{await vite.close();}
+});
+
+test('saved-target operation panels never request a credential and target editing never echoes it',async()=>{
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{
+  const {OperationPanel}=await vite.ssrLoadModule('/src/proxmox-backup-panels.jsx');
+  const target={id:'target',name:'Repository',host:'backup.example.test',port:8007,datastore:'main',namespace:'',authMethod:'token',tokenId:'backup@pbs!gui',credentialConfigured:true,revision:1};
+  for(const kind of ['backup','snapshots']){
+   const html=renderToStaticMarkup(React.createElement(OperationPanel,{kind,task:saved,targets:[target]}));
+   assert(!html.includes('type="password"'));assert.match(html,/已保存/);
+  }
+  const {TargetForm,TargetWorkspace,DeleteConfirmation}=await vite.ssrLoadModule('/src/proxmox-backup-targets.jsx');
+  const html=renderToStaticMarkup(React.createElement(TargetForm,{target:{...target,secret:'must-never-echo'}}));
+  assert(!html.includes('must-never-echo'));assert.match(html,/保留已保存/);assert(!html.includes('name="secret"'));assert.match(html,/更换凭据/);
+  const empty=renderToStaticMarkup(React.createElement(TargetWorkspace,{targets:[],tasks:[]}));assert.match(empty,/创建第一个备份目标/);
+  const blocked=renderToStaticMarkup(React.createElement(DeleteConfirmation,{kind:'target',item:target,tasks:[saved]}));assert.match(blocked,/有关联任务/);assert(!blocked.includes('确认删除'));
+  const cascade=renderToStaticMarkup(React.createElement(DeleteConfirmation,{kind:'task',item:saved,runCount:3}));assert.match(cascade,/3 条运行记录/);
+ }finally{await vite.close();}
 });
