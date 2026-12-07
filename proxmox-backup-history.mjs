@@ -42,15 +42,16 @@ export function createRunHistory({stateDir,limit=500}={}){
     if(directoryIdentity&&(stat.dev!==directoryIdentity.dev||stat.ino!==directoryIdentity.ino))fail();
     directoryIdentity??={dev:stat.dev,ino:stat.ino};
   }
-  async function read(){
+  async function read({restoreOwnerMode=false}={}){
     await directory();
     let handle;
     try{
       const entry=await fs.lstat(file);
-      if(!entry.isFile()||entry.nlink!==1||!privateStat(entry,0o600)||entry.size>maxBytes)fail();
+      const acceptable=stat=>privateStat(stat,0o600)||restoreOwnerMode&&privateStat(stat,0o700);
+      if(!entry.isFile()||entry.nlink!==1||!acceptable(entry)||entry.size>maxBytes)fail();
       handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
       const stat=await handle.stat();
-      if(!stat.isFile()||stat.nlink!==1||!privateStat(stat,0o600)||stat.size>maxBytes)fail();
+      if(!stat.isFile()||stat.nlink!==1||!acceptable(stat)||stat.size>maxBytes||stat.dev!==entry.dev||stat.ino!==entry.ino)fail();
       const data=await handle.readFile('utf8');
       if(Buffer.byteLength(data)>maxBytes)fail();
       const rows=JSON.parse(data);
@@ -59,7 +60,15 @@ export function createRunHistory({stateDir,limit=500}={}){
       for(const row of rows){
         validateRun(row);if(unique.has(row.id))fail();unique.add(row.id);
       }
-      await directory();return rows;
+      await directory();
+      // fnOS may add owner execute to retained files during reinstall. Only
+      // tighten a validated, owned, unlinked history inode at startup; never
+      // repair exposed modes, linked targets or malformed persisted content.
+      if(restoreOwnerMode&&privateStat(stat,0o700)){
+        await handle.chmod(0o600);
+        if(!privateStat(await handle.stat(),0o600))fail();
+      }
+      return rows;
     }catch(error){if(error.code==='ENOENT')return [];throw error;}
     finally{await handle?.close();}
   }
@@ -91,7 +100,7 @@ export function createRunHistory({stateDir,limit=500}={}){
       try{await handle.chmod(0o700);}finally{await handle.close();}
     }
     await directory();
-    const rows=await read();let changed=false;
+    const rows=await read({restoreOwnerMode:true});let changed=false;
     for(const row of rows)if(row.state==='running'){
       row.state='interrupted';row.detail='operation_interrupted';row.finishedAt=new Date(Math.max(Date.now(),Date.parse(row.startedAt))).toISOString();changed=true;
     }

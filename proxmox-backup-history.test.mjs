@@ -31,6 +31,60 @@ test('persists private history, filters by task, orders newest first and returns
   assert.deepEqual((await createRunHistory({stateDir}).list(taskA)).map(x=>x.id),[id(2),id(1)]);
 });
 
+test('startup removes only owner execute from valid private history retained by reinstall without changing content',async t=>{
+  const {stateDir,file}=await fixture(t);await mkdir(stateDir,{mode:0o700});
+  const contents=JSON.stringify([record()]);await writeFile(file,contents,{mode:0o600});await chmod(file,0o700);
+  const before=await lstat(file);
+  const history=createRunHistory({stateDir});assert.deepEqual(await history.list(taskA),[record()]);
+  const after=await lstat(file);assert.equal(after.mode&0o7777,0o600);assert.equal(after.ino,before.ino);
+  assert.equal(await readFile(file,'utf8'),contents);
+  await history.upsert(record(2));assert.equal((await history.list(taskA)).length,2);
+});
+
+test('reinstall compatibility never repairs group access, special mode bits or invalid history content',async t=>{
+  const {stateDir,file}=await fixture(t);await mkdir(stateDir,{mode:0o700});
+  for(const mode of [0o710,0o740,0o770,0o701,0o755,0o1700]){
+    await writeFile(file,JSON.stringify([record()]),{mode:0o600});await chmod(file,mode);
+    await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
+    assert.equal((await lstat(file)).mode&0o7777,mode);
+  }
+  for(const contents of ['{',JSON.stringify([record(1,{secret:'synthetic-secret'})])]){
+    await chmod(file,0o600);await writeFile(file,contents);await chmod(file,0o700);
+    await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
+    assert.equal((await lstat(file)).mode&0o7777,0o700);assert.equal(await readFile(file,'utf8'),contents);
+  }
+});
+
+test('reinstall compatibility does not change linked targets',async t=>{
+  const {base,stateDir,file}=await fixture(t);await mkdir(stateDir,{mode:0o700});
+  const outside=join(base,'outside.json');const contents=JSON.stringify([record()]);
+  await writeFile(outside,contents,{mode:0o600});await chmod(outside,0o700);await symlink(outside,file);
+  await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
+  assert.equal((await lstat(outside)).mode&0o7777,0o700);
+  await rm(file);await fs.link(outside,file);
+  await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
+  assert.equal((await lstat(outside)).mode&0o7777,0o700);assert.equal(await readFile(outside,'utf8'),contents);
+});
+
+test('owner execute added after initialization still fails closed without silently repairing live history',async t=>{
+  const {stateDir,file}=await fixture(t),history=createRunHistory({stateDir});await history.upsert(record());
+  await chmod(file,0o700);await assert.rejects(history.list(taskA),unavailable);
+  assert.equal((await lstat(file)).mode&0o7777,0o700);
+});
+
+test('startup never changes a history inode replaced between inspection and opening',async t=>{
+  const {base,stateDir,file}=await fixture(t);await mkdir(stateDir,{mode:0o700});
+  const replacement=join(base,'replacement.json');await writeFile(file,JSON.stringify([record()]),{mode:0o600});await chmod(file,0o700);
+  const contents=JSON.stringify([record(2)]);await writeFile(replacement,contents,{mode:0o600});await chmod(replacement,0o700);
+  const originalOpen=fs.open.bind(fs);let replaced=false;
+  t.mock.method(fs,'open',async(...args)=>{
+    if(args[0]===file&&!replaced){replaced=true;await rename(file,join(base,'original.json'));await rename(replacement,file);}
+    return originalOpen(...args);
+  });
+  await assert.rejects(createRunHistory({stateDir}).list(taskA),unavailable);
+  assert.equal((await lstat(file)).mode&0o7777,0o700);assert.equal(await readFile(file,'utf8'),contents);
+});
+
 test('upsert replaces a run and restart marks unfinished runs interrupted persistently',async t=>{
   const {stateDir,file}=await fixture(t),history=createRunHistory({stateDir});
   await history.upsert(record(1,{state:'running',finishedAt:undefined}));

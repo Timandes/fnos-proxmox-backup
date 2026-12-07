@@ -566,12 +566,17 @@ if(args[0]==='backup'){
   assert.equal(process.umask(),0o177);
   // Reopen the same saved tasks with the exact production defaults: no key,
   // no authoritative scope adapter and no current-role adapter are supplied.
+  // Model fnOS reinstall preserving history bytes but adding owner execute.
+  const retainedRunIds=(await app.locals.workflow.runs(task.id)).map(run=>run.id).sort();
+  await chmod(join(stateDir,'runs.json'),0o700);
   app=createGatewayApp({cliPath,stateDir,shares,operationTimeout:10000});
   await page.reload();
   await page.getByRole('button',{name:'定时暂不可用 ⓘ',exact:true}).click();
   await page.getByText('安全凭据服务或权限核验不可用，定时执行保持关闭。',{exact:true}).waitFor();
   assert.equal(await page.getByRole('form',{name:'启用每日定时',exact:true}).count(),0);
   assert.equal((await app.locals.workflow.scheduling()).available,false);
+  assert.equal((await (await import('node:fs/promises')).stat(join(stateDir,'runs.json'))).mode&0o7777,0o600);
+  assert.deepEqual((await app.locals.workflow.runs(task.id)).map(run=>run.id).sort(),retainedRunIds);
   assert(await page.getByRole('button',{name:'立即备份',exact:true}).isVisible());
   await noLeaks();
   console.log('Workflow browser OK: built HTTPS UI/gateway/workflow; persisted edit and two-tab invalidation; manual and simulated-time scheduled backup/snapshots/restore with per-file SHA-256; explicit schedule enable/disable; durable history; failure redaction; FD 3; empty browser storage; HTTP forms blocked.');
