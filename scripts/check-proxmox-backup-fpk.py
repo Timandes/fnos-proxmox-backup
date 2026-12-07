@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("package")
 parser.add_argument("--signed", action="store_true")
 parser.add_argument("--extract-app", metavar="NEW_DIRECTORY")
+parser.add_argument("--extract-package", metavar="NEW_DIRECTORY")
 args = parser.parse_args()
 
 def normalized(name):
@@ -71,6 +72,7 @@ def read(archive, name):
 with tarfile.open(args.package, "r:*") as package:
     validate(package)
     manifest = dict(tuple(part.strip() for part in line.split("=", 1)) for line in read(package, "manifest").decode().splitlines() if "=" in line)
+    assert manifest["version"] == "0.3.0"
     assert manifest["appname"] == "proxmox-backup"
     assert manifest["display_name"] == "Proxmox Backup"
     assert manifest["platform"] == "x86"
@@ -83,6 +85,13 @@ with tarfile.open(args.package, "r:*") as package:
     }
     assert manifest["os_min_version"] == "1.2.0401"
     assert any(m.isfile() and m.mode & 0o100 and m.name.removeprefix("./") == "cmd/main" for m in package)
+    for script in ("uninstall_init", "uninstall_callback"):
+        assert read(package, "cmd/"+script).startswith(b"#!/")
+        assert next(m for m in package if m.name.removeprefix('./') == "cmd/"+script).mode & 0o100
+    wizard=json.loads(read(package,"wizard/uninstall"))
+    item=next(i for step in wizard for i in step["items"] if i.get("field")=="PB_UNINSTALL_CONFIRM")
+    assert item["type"]=="radio" and "initValue" not in item
+    assert [o["value"] for o in item["options"]]==["delete"] and any(r.get("required") is True for r in item["rules"])
     for icon in ("ICON.PNG", "ICON_256.PNG"):
         assert read(package, icon).startswith(b"\x89PNG\r\n\x1a\n")
     member_names = {m.name.removeprefix("./") for m in package}
@@ -103,7 +112,7 @@ with tarfile.open(args.package, "r:*") as package:
         assert b"Apache License" in read(app, "server/licenses/Apache-2.0.txt")
         read(app, "server/proxmox-backup-gateway.mjs")
         read(app, "server/proxmox-backup-connection.mjs")
-        for module in ("workflow", "files", "shares", "process", "history", "errors", "schedule", "credentials"):
+        for module in ("workflow", "files", "shares", "process", "history", "errors", "schedule", "credentials", "task-revision", "model", "store", "migration", "lifecycle"):
             read(app, f"server/proxmox-backup-{module}.mjs")
         helper = read(app, "server/bin/pb-publish")
         assert helper[:4] == b"\x7fELF" and helper[18:20] == b"\x3e\x00", "publish helper must be Linux x86-64"
@@ -111,12 +120,20 @@ with tarfile.open(args.package, "r:*") as package:
         launcher = read(app, 'server/bin/pb-cli')
         assert launcher[:4] == b'\x7fELF' and launcher[18:20] == b'\x3e\x00'
         assert next(m for m in app if m.name.removeprefix('./') == 'server/bin/pb-cli').mode & 0o777 == 0o700
+        cleanup=read(app,"server/bin/pb-cleanup")
+        assert cleanup[:4]==b'\x7fELF' and cleanup[18:20]==b'\x3e\x00'
+        assert next(m for m in app if m.name.removeprefix('./')=='server/bin/pb-cleanup').mode & 0o777 == 0o700
         read(app, "server/dist-fnos/index.html")
         assert any("测试连接".encode() in read(app, n) for n in (m.name.removeprefix("./") for m in app) if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
         assert json.loads(read(app, "server/node_modules/express/package.json"))["name"] == "express"
         names = {m.name.removeprefix("./") for m in app}
         assert not any(PurePosixPath(n).name in {"proxmox-backup-client", "proxmox-backup-server.mjs", "vite", ".DS_Store", "developer.key"} for n in names)
         assert any(b"CLI \xe7\x89\x88\xe6\x9c\xac\xe6\x8e\xa2\xe6\xb5\x8b" in read(app, n) for n in names if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
+        for n in names:
+            filename=PurePosixPath(n).name
+            assert not any(v in filename for v in (".sqlite", ".db-journal")) and not filename.endswith((".db", ".key", ".pem", ".migrated")) and filename not in {"tasks.json","runs.json","credentials.json"}, "runtime secret/state artifact"
         if args.extract_app:
             extract_app(app, args.extract_app)
+    if args.extract_package:
+        extract_app(package,args.extract_package)
 print("FPK readback OK")

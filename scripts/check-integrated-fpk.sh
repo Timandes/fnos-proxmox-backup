@@ -14,10 +14,13 @@ PB_WORK="$(mktemp -d)"
 trap 'rm -rf "$PB_WORK"' EXIT
 
 # Validate every member before creating the private extraction directory.
-python3 "$PB_ROOT/scripts/check-proxmox-backup-fpk.py" "$PB_FPK" --extract-app "$PB_WORK/app"
+python3 "$PB_ROOT/scripts/check-proxmox-backup-fpk.py" "$PB_FPK" --extract-app "$PB_WORK/app" --extract-package "$PB_WORK/package"
 PB_SERVER="$PB_WORK/app/server"
+mkdir -p "$PB_SERVER/packages/proxmox-backup"
+cp -R "$PB_WORK/package/cmd" "$PB_WORK/package/wizard" "$PB_SERVER/packages/proxmox-backup/"
+cp -R "$PB_ROOT/test-fixtures" "$PB_SERVER/"
 PB_TESTS=()
-for PB_MODULE in connection gateway process files shares workflow workflow-gateway schedule history errors credentials scheduler-integration state-safety; do
+for PB_MODULE in connection gateway process files shares workflow workflow-gateway schedule history errors credentials scheduler-integration state-safety store migration targets targets-gateway lifecycle; do
   PB_TEST="proxmox-backup-$PB_MODULE.test.mjs"
   cp "$PB_ROOT/$PB_TEST" "$PB_SERVER/$PB_TEST"
   PB_TESTS+=("$PB_TEST")

@@ -30,10 +30,11 @@ cp -R "$PB_ROOT/packages/proxmox-backup" "$PB_STAGE"
 PB_SERVER="$PB_STAGE/app/server"
 mkdir -p "$PB_SERVER" "$PB_STAGE/app/ui/images"
 cp -R "$PB_ROOT/dist-fnos" "$PB_SERVER/"
-cp "$PB_ROOT"/{proxmox-backup-gateway.mjs,proxmox-backup-connection.mjs,proxmox-backup-workflow.mjs,proxmox-backup-task-revision.mjs,proxmox-backup-files.mjs,proxmox-backup-shares.mjs,proxmox-backup-process.mjs,proxmox-backup-history.mjs,proxmox-backup-errors.mjs,proxmox-backup-schedule.mjs,proxmox-backup-credentials.mjs,package.json,package-lock.json} "$PB_SERVER/"
+cp "$PB_ROOT"/{proxmox-backup-model.mjs,proxmox-backup-store.mjs,proxmox-backup-migration.mjs,proxmox-backup-lifecycle.mjs,proxmox-backup-gateway.mjs,proxmox-backup-connection.mjs,proxmox-backup-workflow.mjs,proxmox-backup-task-revision.mjs,proxmox-backup-files.mjs,proxmox-backup-shares.mjs,proxmox-backup-process.mjs,proxmox-backup-history.mjs,proxmox-backup-errors.mjs,proxmox-backup-schedule.mjs,proxmox-backup-credentials.mjs,package.json,package-lock.json} "$PB_SERVER/"
 mkdir -p "$PB_SERVER/bin"
 cp "$PB_ROOT/bin/pb-publish" "$PB_SERVER/bin/pb-publish"
 cp "$PB_ROOT/bin/pb-cli" "$PB_SERVER/bin/pb-cli"
+cp "$PB_ROOT/bin/pb-cleanup" "$PB_SERVER/bin/pb-cleanup"
 mkdir -p "$PB_SERVER/licenses"
 cp "$PB_ROOT/LICENSE" "$PB_SERVER/licenses/Apache-2.0.txt"
 (
@@ -67,10 +68,10 @@ PB_VERSION="$(sed -n 's/^version=//p' "$PB_STAGE/manifest")"
   "$PB_FNPACK" build --directory "$PB_STAGE" "${PB_FLAGS[@]}"
 )
 if [[ ! -s "$PB_WORK/proxmox-backup.fpk" ]]; then
-  echo "fnpack did not produce a diagnostic FPK." >&2
+  echo "fnpack did not produce a test FPK." >&2
   exit 1
 fi
-PB_ARTIFACT="$PB_OUT/proxmox-backup-diagnostic-$PB_VERSION-$PB_VARIANT.fpk"
+PB_ARTIFACT="$PB_OUT/proxmox-backup-$PB_VERSION-$PB_VARIANT.fpk"
 python3 "$PB_ROOT/scripts/check-proxmox-backup-fpk.py" "$PB_WORK/proxmox-backup.fpk" "${PB_CHECK[@]}"
 cp "$PB_WORK/proxmox-backup.fpk" "$PB_ARTIFACT"
 (cd "$PB_OUT" && sha256sum "$(basename "$PB_ARTIFACT")" > "$(basename "$PB_ARTIFACT").sha256")

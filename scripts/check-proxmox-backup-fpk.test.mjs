@@ -24,13 +24,17 @@ def pack(members):
 elf=bytearray(20);elf[:4]=b'\x7fELF';elf[18:20]=b'\x3e\x00'
 app=[regular('ui/config',json.dumps({'.url':{'proxmox-backup.main':{'gatewayPrefix':'/app/proxmox-backup','url':'/app/proxmox-backup','gatewaySocket':'proxmox-backup.sock','allUsers':False}}})),regular('server/licenses/Apache-2.0.txt','Apache License'),regular('server/dist-fnos/index.html','<main>fixture</main>'),regular('server/dist-fnos/assets/index.js','测试连接 CLI 版本探测'),regular('server/node_modules/express/package.json','{"name":"express"}')]
 for size in (64,256):app.append(regular('ui/images/icon_'+str(size)+'.png',b'\x89PNG\r\n\x1a\n'))
-for name in ('gateway','connection','workflow','files','shares','process','history','errors','schedule','credentials'):
+for name in ('gateway','connection','workflow','files','shares','process','history','errors','schedule','credentials','task-revision','model','store','migration','lifecycle'):
  if name!=option.get('missing'):app.append(regular('server/proxmox-backup-'+name+'.mjs','export const fixture=true;'))
-for name in ('pb-cli','pb-publish'):app.append(regular('server/bin/'+name,bytes(elf),0o700))
+for name in ('pb-cli','pb-publish','pb-cleanup'):
+ if name==option.get('missing'):continue
+ app.append(regular('server/bin/'+name,bytes(elf),0o700))
 if option.get('bad_app'):
  name,kind=option['bad_app'];app.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
-manifest='appname=proxmox-backup\nversion=0.2.0\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
+manifest='appname=proxmox-backup\nversion=0.3.0\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
 outer=[regular('manifest',manifest),regular('config/privilege','{"defaults":{"run-as":"package"}}'),regular('config/resource',json.dumps({'data-share':{'shares':[{'name':'proxmox-backup/test-data'}]},'api-scope':['trim.file.sharedAccess','trim.file.userAcl']})),regular('cmd/main','#!/bin/sh\n',0o700),regular('ICON.PNG',b'\x89PNG\r\n\x1a\n'),regular('ICON_256.PNG',b'\x89PNG\r\n\x1a\n'),regular('app.tgz',pack(app))]
+for name in ('uninstall_init','uninstall_callback'):outer.append(regular('cmd/'+name,'#!/bin/sh\n',0o700))
+if option.get('missing')!='wizard':outer.append(regular('wizard/uninstall',json.dumps([{'stepTitle':'Clear','items':[{'type':'radio','field':'PB_UNINSTALL_CONFIRM','options':[{'label':'Delete','value':'delete'}],'rules':[{'required':True}]}]}])))
 if option.get('bad_outer'):
  name,kind=option['bad_outer'];outer.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
 out.write_bytes(pack(outer))
@@ -50,7 +54,7 @@ test('reads back the complete production module set and safely extracts it for e
 });
 
 test('rejects a package missing any new production backend module',async t=>{
-  for(const missing of ['history','errors','schedule','credentials']){
+  for(const missing of ['history','errors','schedule','credentials','task-revision','store','model','migration','lifecycle','pb-cleanup','wizard']){
     const {fpk}=await fixture(t,{missing});assert.notEqual(check(fpk).status,0,missing+' is required');
   }
 });
@@ -78,4 +82,11 @@ test('cannot silently disable archive safety checks with Python optimization',as
   const {root,fpk}=await fixture(t,{bad_app:['../outside','file']}),destination=join(root,'app');
   const result=spawnSync('python3',[checker,fpk,'--extract-app',destination],{encoding:'utf8',env:{...process.env,PYTHONOPTIMIZE:'1'}});
   assert.notEqual(result.status,0);await assert.rejects(access(destination),{code:'ENOENT'});await assert.rejects(access(join(root,'outside')),{code:'ENOENT'});
+});
+
+
+test('rejects runtime databases, journals and credential artifacts inside the package',async t=>{
+ for(const name of ['server/workflow.sqlite','server/workflow.sqlite-journal','server/tasks.json.migrated','server/private.key','server/cache/credentials.json']){
+  const {fpk}=await fixture(t,{bad_app:[name,'file']});assert.notEqual(check(fpk).status,0,name);
+ }
 });
