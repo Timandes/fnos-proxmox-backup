@@ -87,7 +87,7 @@ test('private database refuses exposed modes and symbolic or hard links',async t
 
 test('database replacement, disappearance and exposed rollback journals fail closed',async t=>{
   const {store,dir}=await fixture(t),file=join(dir,'state/workflow.sqlite');
-  await writeFile(file+'-journal','synthetic',{mode:0o644});
+  await writeFile(file+'-journal','synthetic',{mode:0o644});await chmod(file+'-journal',0o644);
   await assert.rejects(store.listTargets(),{code:'storage_unavailable'});
   await rm(file+'-journal');
   await rename(file,file+'.original');
