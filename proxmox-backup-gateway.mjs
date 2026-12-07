@@ -1,5 +1,4 @@
 import express from 'express';
-import {parseConnection, testConnection} from './proxmox-backup-connection.mjs';
 import {createWorkflow} from './proxmox-backup-workflow.mjs';
 import {createShareProvider} from './proxmox-backup-shares.mjs';
 import {execFile} from 'node:child_process';
@@ -57,7 +56,7 @@ function localVersion(cliPath, timeout) {
   });
 }
 
-export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDir, shares = createShareProvider(), operationTimeout = 600000,credentials,clock,authorizeScheduled} = {}) {
+export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDir, tempDir, shares = createShareProvider(), operationTimeout = 600000,credentials,clock,authorizeScheduled} = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.enable('case sensitive routing');
@@ -68,45 +67,11 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   app.get(PB_PREFIX + '/api/status', async (_req, res) => {
     res.json({cli: await localVersion(cliPath, timeout)});
   });
-  let connectionBusy = false;
-  app.post(PB_PREFIX + '/api/connection/test',
-    (req, res, next) => {
-      // Browsers, not page scripts, set Fetch Metadata. Reject missing metadata.
-      const origin = singleHeader(req, 'origin');
-      if (singleHeader(req, 'sec-fetch-site') !== 'same-origin' ||
-          !/^https:\/\/[^/?#\s]+$/.test(origin ?? '')) return res.status(403).json({error: 'same_origin_required'});
-      if (!req.is('application/json')) return res.status(415).json({error: 'json_required'});
-      next();
-    },
-    express.json({limit: '4kb', inflate: false}),
-    async (req, res) => {
-      const settings = parseConnection(req.body);
-      if (!settings) return res.status(400).json({error: 'invalid_connection'});
-      if (connectionBusy) return res.status(429).json({error: 'connection_busy'});
-      connectionBusy = true;
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      res.once('close', abort);
-      try {
-        const cli = await localVersion(cliPath, timeout);
-        if (cli.state !== 'ready') return res.status(503).json({state: 'cli_unavailable'});
-        const result = await testConnection(cliPath, settings, controller.signal);
-        const {state} = result;
-        if (!controller.signal.aborted) res.status(state === 'connected' ? 200 : state === 'connection_timeout' ? 504 : 502).json(result);
-      } catch {
-        if (!controller.signal.aborted) res.status(502).json({state: 'connection_failed'});
-      } finally {
-        connectionBusy = false;
-        res.off('close', abort);
-      }
-    },
-    (err, _req, res, _next) => res.status(err.status === 413 ? 413 : 400).json({error: 'invalid_connection'})
-  );
-  const workflow = createWorkflow({cliPath, stateDir, shares, timeout: operationTimeout,credentials,clock,authorizeScheduled,
+  const workflow = createWorkflow({cliPath, stateDir, tempDir, shares, timeout: operationTimeout,credentials,clock,authorizeScheduled,
     ensureCli: async () => (await localVersion(cliPath, timeout)).state === 'ready'});
   app.locals.workflow=workflow;
   const errors = new Map([
-    ['invalid_task',400],['invalid_connection',400],['invalid_path',400],['unsafe_path',400],
+    ['target_not_found',404],['target_changed',409],['target_in_use',409],['credential_missing',409],['runtime_unsupported',503],['run_not_found',404],['invalid_task',400],['invalid_connection',400],['invalid_path',400],['unsafe_path',400],
     ['snapshot_not_allowed',400],['archive_not_allowed',400],['task_not_found',404],['task_changed',409],
     ['authorization_required',403],['authorization_unavailable',503],['workflow_unavailable',503],
     ['platform_unsupported',503],['cli_unavailable',503],['cli_failed',502],['cli_timeout',504],
@@ -125,7 +90,7 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
       if (!controller.signal.aborted) res.status(value.status ?? 200).json(value.body);
     } catch(error) {
       const code = errors.has(error.code) ? error.code : 'cli_failed';
-      if (!controller.signal.aborted) res.status(errors.get(code)).json({error:code});
+      if (!controller.signal.aborted) res.status(errors.get(code)).json({error:code,...(code==='target_in_use'?{tasks:error.tasks.map(({id,name})=>({id,name}))}:{})});
     } finally { res.off('close',abort); if(req.body&&typeof req.body==='object'&&Object.hasOwn(req.body,'secret'))req.body.secret=''; }
   };
   const json = [
@@ -136,6 +101,7 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
     }, express.json({limit:'4kb',inflate:false}),
   ];
   app.get(PB_PREFIX+'/api/shares',action(async(_req,uid)=>({body:{shares:(await shares.list(uid)).map(({id,label,readable,writable})=>({id,label,readable,writable}))}})));
+  app.get(PB_PREFIX+'/api/targets',action(async()=>({body:{targets:await workflow.targets()}})));
   app.get(PB_PREFIX+'/api/tasks',action(async()=>({body:{tasks:await workflow.list()}})));
   app.get(PB_PREFIX+'/api/scheduling',action(async()=>({body:await workflow.scheduling()})));
   app.get(PB_PREFIX+'/api/tasks/:id/runs',action(async(req)=>({body:{runs:await workflow.runs(req.params.id)}})));
@@ -144,6 +110,13 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
     if(req.body&&typeof req.body==='object'&&Object.hasOwn(req.body,'secret'))req.body.secret='';
     res.status(409).json({error:'task_changed'});
   };
+  const targetPrecondition=(req,res,next)=>Number.isSafeInteger(req.body?.expectedRevision)&&req.body.expectedRevision>0?next():res.status(409).json({error:'target_changed'});
+  app.post(PB_PREFIX+'/api/targets',...json,action(async(req,uid)=>({status:201,body:{target:await workflow.createTarget(uid,req.body)}})));
+  app.post(PB_PREFIX+'/api/targets/:id',...json,targetPrecondition,action(async(req,uid)=>({body:{target:await workflow.updateTarget(uid,req.params.id,req.body)}})));
+  app.post(PB_PREFIX+'/api/targets/:id/test',...json,targetPrecondition,action(async(req,uid,signal)=>{const body=await workflow.testTarget(uid,req.params.id,req.body,signal);return {status:body.state==='connected'?200:body.state==='connection_timeout'?504:502,body};}));
+  app.post(PB_PREFIX+'/api/targets/:id/delete',...json,targetPrecondition,action(async(req,uid)=>({body:await workflow.deleteTarget(uid,req.params.id,req.body)})));
+  app.post(PB_PREFIX+'/api/tasks/:id/delete',...json,precondition,action(async(req,uid)=>({body:await workflow.deleteTask(uid,req.params.id,req.body)})));
+  app.post(PB_PREFIX+'/api/tasks/:id/runs/:runId/delete',...json,precondition,action(async(req,uid)=>({body:await workflow.deleteRun(uid,req.params.id,req.params.runId,req.body)})));
   app.post(PB_PREFIX+'/api/tasks/:id/schedule',...json,precondition,action(async(req,uid)=>({body:{task:await workflow.configureSchedule(uid,req.params.id,req.body)}})));
   app.post(PB_PREFIX+'/api/tasks',...json,action(async(req,uid)=>({status:201,body:{task:await workflow.create(uid,req.body)}})));
   app.post(PB_PREFIX+'/api/tasks/:id',...json,precondition,action(async(req,uid)=>({body:{task:await workflow.update(uid,req.params.id,req.body)}})));
@@ -166,7 +139,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     // Default private until gateway-account access is verified on fnOS; never listen on TCP.
     process.umask(0o177);
-    const app=createGatewayApp({stateDir:process.env.TRIM_PKGVAR ? join(process.env.TRIM_PKGVAR,'workflow') : undefined});
+    const app=createGatewayApp({tempDir:process.env.TRIM_PKGTMP,stateDir:process.env.TRIM_PKGVAR ? join(process.env.TRIM_PKGVAR,'workflow') : undefined});
     const timer=setInterval(()=>app.locals.workflow.tick().catch(()=>{}),10000);
     timer.unref();
     const server = app.listen(join(target, PB_SOCKET_NAME), (error) => {
@@ -175,6 +148,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.exitCode = 1;
       }
     });
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {clearInterval(timer);app.locals.workflow.stop();server.close();});
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {clearInterval(timer);app.locals.workflow.stop();server.close(()=>app.locals.workflow.close().catch(()=>{}));});
   }
 }

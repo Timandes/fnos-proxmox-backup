@@ -5,7 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 
 const subject=await import('./src/proxmox-backup-ui-state.mjs').catch(error=>{if(error.code==='ERR_MODULE_NOT_FOUND')return {};throw error;});
-const saved={id:'one',name:'Documents',shareId:'shared',source:'Projects',state:'idle',connection:{host:'backup.example.com',port:8007,datastore:'main',namespace:'',authMethod:'token',tokenId:'backup@pbs!gui',fingerprint:''}};
+const saved={id:'one',name:'Documents',shareId:'shared',source:'Projects',state:'idle',targetId:'target',revision:1,targetRevision:1,connection:{host:'backup.example.com',port:8007,datastore:'main',namespace:'',authMethod:'token',tokenId:'backup@pbs!gui',fingerprint:''}};
 test('relative scope rejects escape and absolute input without rejecting ordinary folder names',()=>{
   assert.equal(typeof subject.validRelativePath,'function');
   for(const value of ['../outside','/root','folder/../outside','C:\\data','folder\\escape','a\0b'])assert.equal(subject.validRelativePath(value),false,value);
@@ -15,7 +15,7 @@ test('relative scope rejects escape and absolute input without rejecting ordinar
 test('metadata refresh invalidates stale drafts on rename or scope change, but not a run-state update',()=>{
   assert.equal(typeof subject.mergeMetadata,'function');
   assert.equal(subject.mergeMetadata([saved],[{...saved,state:'succeeded'}],'one').invalidated,false);
-  for(const changed of [{...saved,name:'Renamed'},{...saved,source:'different'},{...saved,connection:{...saved.connection,namespace:'new'}}]){
+  for(const changed of [{...saved,name:'Renamed'},{...saved,source:'different'},{...saved,targetRevision:2}]){
     const result=subject.mergeMetadata([saved],[changed],'one');
     assert.equal(result.invalidated,true);assert.equal(result.selectedId,'one');
   }

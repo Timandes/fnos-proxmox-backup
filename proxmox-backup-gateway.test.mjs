@@ -16,7 +16,7 @@ async function fixture(t, script, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'pb-tdd-'));
   const cliPath = join(dir, 'proxmox-backup-client');
   if (script !== null) await writeFile(cliPath, '#!/bin/sh\n' + script + '\n', { mode: options.mode ?? 0o700 });
-  const server = createServer(createGatewayApp({cliPath, timeout: options.timeout}));
+  const server = createServer(createGatewayApp({cliPath, stateDir:join(dir,'state'), timeout: options.timeout}));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -95,10 +95,15 @@ test('gateway redirects to the trailing slash, serves built assets, and does not
   assert.equal((await http(version, admin, 'POST')).status, 404);
 });
 
-const connection = base + '/api/connection/test';
+const connection = base + '/api/targets';
 const sameOrigin = ['Content-Type', 'application/json', 'Sec-Fetch-Site', 'same-origin', 'Origin', 'https://nas.example.com'];
 const input = {host: 'backup.example.com', port: 8007, datastore: 'store', namespace: 'team/test', tokenId: 'tester@pbs!gui', secret: 'fixture-only-secret'};
-const probe = (http, body = input, headers = [...admin, ...sameOrigin]) => http(connection, headers, 'POST', JSON.stringify(body));
+const probe = async (http, body = input, headers = [...admin, ...sameOrigin]) => {
+ const created=await http(connection,headers,'POST',JSON.stringify({name:'Repository',...body}));
+ if(created.status!==201)return created;
+ const {target}=JSON.parse(created.body);
+ return http(connection+'/'+target.id+'/test',headers,'POST',JSON.stringify({expectedRevision:target.revision}));
+};
 
 test('connection test lists only the exact namespace; passes token secret via fd, not args or inherited env', async (t) => {
   const http = await fixture(t, [

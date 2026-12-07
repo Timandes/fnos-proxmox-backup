@@ -41,8 +41,8 @@ function failureDetail(stderr) {
   return rules.find(([, pattern]) => pattern.test(stderr))?.[0];
 }
 
-export async function testConnection(cliPath, {repository, namespace, secret, fingerprint}, signal, timeout = 15000) {
-  const home = await mkdtemp(join(tmpdir(), 'proxmox-backup-connection-'));
+export async function testConnection(cliPath, {repository, namespace, secret, fingerprint}, signal, timeout = 15000, tempDir = tmpdir()) {
+  const home = await mkdtemp(join(tempDir, 'proxmox-backup-connection-'));
   try {
     // The gateway's socket umask (0177) also strips directory traversal bits.
     // Restore owner-only access on these fresh private directories, not globally.

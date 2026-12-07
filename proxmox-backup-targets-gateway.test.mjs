@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createGatewayApp} from './proxmox-backup-gateway.mjs';
+import {fixture,connection,secret} from './test-fixtures/workflow.mjs';
+test('target gateway enforces administrator, origin and versions with secret-free responses',async t=>{
+ const f=await fixture(t),app=createGatewayApp({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares}),server=app.listen(0,'127.0.0.1');
+ await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const root=`http://127.0.0.1:${server.address().port}/app/proxmox-backup/api`;
+ const headers={'x-trim-userid':'1000','x-trim-isadmin':'true','sec-fetch-site':'same-origin',origin:'https://desktop.example.test','content-type':'application/json'};
+ const post=(p,b,h=headers)=>fetch(root+p,{method:'POST',headers:h,body:JSON.stringify(b)});
+ assert.equal((await post('/targets',{},{...headers,'x-trim-isadmin':'false'})).status,403);
+ assert.equal((await post('/targets',{},{...headers,'sec-fetch-site':'cross-site'})).status,403);
+ let response=await post('/targets',{name:'Repository',...connection,secret});assert.equal(response.status,201);
+ const {target}=await response.json();assert(!JSON.stringify(target).includes(secret));
+ response=await post('/tasks',{name:'Files',shareId:'share-test',source:'',targetId:target.id});const {task}=await response.json();assert.equal(response.status,201);
+ response=await post('/targets/'+target.id+'/delete',{expectedRevision:target.revision});assert.equal(response.status,409);
+ assert.deepEqual((await response.json()).tasks,[{id:task.id,name:task.name}]);
+ assert.equal((await post('/targets/'+target.id,{name:'No version',...connection})).status,409);
+ assert.equal((await post('/tasks/'+task.id+'/backup',{secret,expectedRevision:task.expectedRevision})).status,400);
+ assert.equal((await post('/tasks/'+task.id+'/delete',{expectedRevision:task.expectedRevision})).status,200);
+ assert.equal((await post('/targets/'+target.id+'/delete',{expectedRevision:target.revision})).status,200);
+});

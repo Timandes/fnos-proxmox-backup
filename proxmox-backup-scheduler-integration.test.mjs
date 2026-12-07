@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {createTask,updateTask,publicState,appRows} from './test-fixtures/state.mjs';
 import {createWorkflow} from './proxmox-backup-workflow.mjs';
 import {createCredentialVault} from './proxmox-backup-credentials.mjs';
 
@@ -148,8 +149,8 @@ if(args[0]==='backup'){
   });
   const body = overrides => ({name:'Synthetic scheduled task',shareId:'synthetic-share',source:'',connection,...overrides});
   async function createReady(overrides) {
-    const task = await workflow.create(uid,body(overrides));
-    const run = await workflow.backup(uid,task.id,{secret});
+    const task = await createTask(workflow,body(overrides),secret);
+    const run = await workflow.backup(uid,task.id,{});
     assert.equal(run.state,'succeeded');
     return (await workflow.list()).find(item => item.id === task.id);
   }
@@ -166,7 +167,7 @@ if(args[0]==='backup'){
   }
   async function assertPrivateState() {
     for (const name of ['tasks.json','runs.json']) {
-      const data = await readFile(join(stateDir,name),'utf8');
+      const data = JSON.stringify(appRows(stateDir));
       assert.ok(!data.includes(secret), 'Task and history persistence must be credential-free.');
     }
     assert.ok(!JSON.stringify(await workflow.list()).includes(secret));
@@ -202,7 +203,7 @@ async function syntheticCli(f,args) {
 
 test('synthetic CLI fixture really reads an FD credential and writes parseable secret-free events',async t => {
   const f = await fixture(t);
-  const task = await f.workflow.create(uid,f.body());
+  const task = await createTask(f.workflow,f.body(),secret);
   await syntheticCli(f,['backup','data.pxar:'+f.root,'--backup-id',task.backupId,'--backup-time','1893456000','--ns','dedicated']);
   const rows = JSON.parse(await syntheticCli(f,['snapshot','list','host/'+task.backupId]));
   assert.equal(rows.length,1);
@@ -215,7 +216,7 @@ test('synthetic CLI fixture really reads an FD credential and writes parseable s
 
 test('production scheduling capability defaults closed and strict schedule validation runs before manual prerequisites',async t => {
   const f = await fixture(t,{production:true});
-  const task = await f.workflow.create(uid,f.body());
+  const task = await createTask(f.workflow,f.body(),secret);
   assert.deepEqual(task.schedule,{enabled:false});
   assert.equal((await f.workflow.scheduling()).available,false);
   for (const body of [null,{}, {...schedule,enabled:'true'}, {...schedule,time:'24:00'},
@@ -275,7 +276,7 @@ test('a scheduled Token cannot be reused by another task and edited scope needs 
   await f.enable(first);
   const second = await f.createReady({name:'Second synthetic task',connection:{...connection,namespace:'another-dedicated'}});
   await assert.rejects(f.enable(second),{code:'token_scope_unverified'});
-  const changed = await f.workflow.update(uid,first.id,f.body({source:'new-source'}));
+  const changed = await updateTask(f.workflow,first.id,f.body({source:'new-source'}));
   assert.deepEqual(changed.schedule,{enabled:false});
   assert.equal(changed.manualBackupAt,undefined);
   await assert.rejects(f.enable(changed),{code:'manual_backup_required'});
@@ -287,7 +288,7 @@ test('a busy scheduled occurrence is recorded as blocked and never queued after 
   const task = await f.createReady();
   await f.enable(task);
   await f.hold();
-  const manual = f.track(f.workflow.backup(uid,task.id,{secret}));
+  const manual = f.track(f.workflow.backup(uid,task.id,{}));
   await f.entered();
   f.controls.now = Date.UTC(2030,0,1,0,1);
   await bounded(f.workflow.tick(),'Busy schedule tick did not finish.');
@@ -333,11 +334,11 @@ for (const kind of ['key','scope']) {
     const tick = f.track(f.workflow.tick());
     await bounded(gate.entered.promise,'Scheduled credential check did not reach its gate.');
     try {
-      await assert.rejects(f.workflow.update(uid,task.id,f.body({source:'different-source',
+      await assert.rejects(updateTask(f.workflow,task.id,f.body({source:'different-source',
         connection:{...connection,namespace:'different-target'}})),{code:'operation_busy'});
       const current = (await f.workflow.list())[0];
       assert.equal(current.source,'');
-      assert.equal(current.connection.namespace,'dedicated');
+      assert.equal((await f.workflow.targets()).find(a=>a.id===current.targetId).namespace,'dedicated');
     } finally { gate.release.resolve(); }
     await bounded(tick,'Scheduled tick did not complete after releasing credential gate.');
     const rows = await f.workflow.runs(task.id);
@@ -358,7 +359,7 @@ test('stopping an active scheduled CLI interrupts history and restarting never r
   f.controls.now = Date.UTC(2030,0,1,0,1);
   const tick = f.track(f.workflow.tick());
   await f.entered();
-  const persisted = JSON.parse(await readFile(join(f.stateDir,'tasks.json'),'utf8'));
+  const persisted = await publicState(f.stateDir);
   assert.equal(persisted[0].schedule.nextRunAt,'2030-01-02T00:01:00.000Z');
   f.workflow.stop();
   await bounded(tick,'Stopped scheduled CLI did not settle.');

@@ -3,6 +3,7 @@ import {constants} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join,normalize} from 'node:path';
 import {fail,validateTarget,validateTask,validateStoredRun,executionKey,taskExpected} from './proxmox-backup-model.mjs';
+import {parseSchedule} from './proxmox-backup-schedule.mjs';
 import {readLegacyState} from './proxmox-backup-migration.mjs';
 
 const schema=`
@@ -35,7 +36,12 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
   function transaction(action){database.exec('BEGIN IMMEDIATE');try{const result=action();database.exec('COMMIT');return result;}catch(e){database.exec('ROLLBACK');throw e;}}
   function targetRow(id){const r=database.prepare('SELECT * FROM targets WHERE id=?').get(id);if(!r)fail('target_not_found',404);return {id:r.id,name:r.name,connection:JSON.parse(r.connection),secret:r.secret,revision:r.revision,executionRevision:r.execution_revision};}
   function publicTarget(t){return {id:t.id,name:t.name,...t.connection,revision:t.revision,executionRevision:t.executionRevision,credentialConfigured:typeof t.secret==='string',taskCount:database.prepare('SELECT count(*) AS n FROM tasks WHERE target_id=?').get(t.id).n};}
-  function taskRow(id){const r=database.prepare('SELECT * FROM tasks WHERE id=?').get(id);if(!r)fail('task_not_found',404);return {id:r.id,name:r.name,shareId:r.share_id,source:r.source,targetId:r.target_id,backupId:r.backup_id,archive:r.archive,revision:r.revision,schedule:JSON.parse(r.schedule),...(r.manual_at?{manualBackupAt:r.manual_at,manualBackupFor:r.manual_for}:{})};}
+  function taskRow(id){const r=database.prepare('SELECT * FROM tasks WHERE id=?').get(id);if(!r)fail('task_not_found',404);
+    const s=JSON.parse(r.schedule),keys=['enabled','time','timeZone','ownerUid','nextRunAt'];
+    if(!s||typeof s.enabled!=='boolean'||Object.keys(s).some(k=>!keys.includes(k))||!s.enabled&&Object.keys(s).length!==1)fail('storage_unavailable',503);
+    try{parseSchedule(s.enabled?{enabled:true,time:s.time,timeZone:s.timeZone}:s);}catch{fail('storage_unavailable',503);}
+    if(s.enabled&&(!Number.isInteger(s.ownerUid)||s.ownerUid<0||s.ownerUid>0xfffffffe||typeof s.nextRunAt!=='string'||!Number.isFinite(Date.parse(s.nextRunAt))||new Date(s.nextRunAt).toISOString()!==s.nextRunAt||!r.manual_at||r.manual_for!==executionKey({id:r.id,shareId:r.share_id,source:r.source,targetId:r.target_id},targetRow(r.target_id))))fail('storage_unavailable',503);
+    return {id:r.id,name:r.name,shareId:r.share_id,source:r.source,targetId:r.target_id,backupId:r.backup_id,archive:r.archive,revision:r.revision,schedule:JSON.parse(r.schedule),...(r.manual_at?{manualBackupAt:r.manual_at,manualBackupFor:r.manual_for}:{})};}
   function runRows(id){return database.prepare('SELECT body FROM runs WHERE task_id=? ORDER BY started_at DESC,id DESC').all(id).map(r=>JSON.parse(r.body));}
   function publicTask(t){const a=targetRow(t.targetId),key=executionKey(t,a),last=runRows(t.id).find(r=>r.configurationKey===key);return {...t,targetRevision:a.revision,expectedRevision:taskExpected(t,a),state:last?.state??'idle',...(last?{lastRun:last}:{}),...(t.manualBackupFor===key?{}:{manualBackupAt:undefined,manualBackupFor:undefined})};}
   function putTarget(t){database.prepare('INSERT INTO targets VALUES(?,?,?,?,?,?)').run(t.id,t.name,JSON.stringify(t.connection),t.secret,t.revision,t.executionRevision);}

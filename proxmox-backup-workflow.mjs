@@ -1,35 +1,20 @@
 import {spawnCli} from './proxmox-backup-process.mjs';
-import {randomUUID,createHash} from 'node:crypto';
-import {chmod,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile,lstat,opendir,statfs,open} from 'node:fs/promises';
-import {constants} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {randomUUID} from 'node:crypto';
+import {chmod,mkdir,mkdtemp,realpath,rm,lstat,opendir,statfs} from 'node:fs/promises';
 import {isAbsolute,join,relative} from 'node:path';
-import {parseConnection} from './proxmox-backup-connection.mjs';
+import {parseConnection,testConnection} from './proxmox-backup-connection.mjs';
 import {assertRelative,stageSource,publishRestore} from './proxmox-backup-files.mjs';
-import {createRunHistory,validateRun} from './proxmox-backup-history.mjs';
 import {classifyCliError,RUN_DETAILS,safeDetail} from './proxmox-backup-errors.mjs';
 import {parseSchedule,nextOccurrence,dueDecision} from './proxmox-backup-schedule.mjs';
 import {createCredentialVault} from './proxmox-backup-credentials.mjs';
-import {taskRevision} from './proxmox-backup-task-revision.mjs';
-
-const fail=(code,status=400)=>{throw Object.assign(new Error(code),{code,status});};
-const uuid=/^[a-f0-9-]{36}$/;
-const states=new Set(['idle','running','succeeded','failed','interrupted']);
+import {createStateStore} from './proxmox-backup-store.mjs';
+import {fail,validateTask,executionKey} from './proxmox-backup-model.mjs';
 const safeErrors=RUN_DETAILS;
-const configurationHash=task=>createHash('sha256').update(JSON.stringify([task.shareId,task.source,task.connection])).digest('hex');
-const binding=(task,ownerUid)=>({taskId:task.id,ownerUid,shareId:task.shareId,source:task.source,backupId:task.backupId,connection:task.connection});
-const calendarOf=schedule=>({enabled:schedule.enabled,time:schedule.time,timeZone:schedule.timeZone});
 const inputKeys=(body,keys)=>body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(key=>keys.includes(key));
-const requireRevision=(task,body)=>{if(body&&Object.hasOwn(body,'expectedRevision')&&(typeof body.expectedRevision!=='string'||body.expectedRevision!==createHash('sha256').update(taskRevision(task)).digest('hex')))fail('task_changed',409);};
+const requireRevision=(task,body)=>{if(body?.expectedRevision!==undefined&&body.expectedRevision!==task.expectedRevision)fail('task_changed',409);};
 const inside=(root,path)=>{const p=relative(root,path);return p===''||!p.startsWith('..')&&!isAbsolute(p);};
-
-function connectionMetadata(value){
-  if(!inputKeys(value,['host','port','datastore','namespace','authMethod','tokenId','username','fingerprint'])||
-      !parseConnection({...value,secret:'validation-only'}))fail('invalid_connection');
-  const {host,port,datastore,namespace='',authMethod='token',tokenId,username,fingerprint=''}=value;
-  return {host,port,datastore,namespace,authMethod,...(authMethod==='token'?{tokenId}:{username}),fingerprint};
-}
-
+const calendarOf=s=>({enabled:s.enabled,time:s.time,timeZone:s.timeZone});
+const binding=(task,ownerUid)=>({taskId:task.id,ownerUid,shareId:task.shareId,source:task.source,backupId:task.backupId,connection:task.connection});
 async function privateDirectory(parent){
   const path=await mkdtemp(join(parent,'pb-work-'));
   try {await chmod(path,0o700);return await realpath(path);}
@@ -47,8 +32,8 @@ async function checkRestoreSize(path){
   try{await visit(path);}catch(error){if(error.code!=='ENOENT')throw error;}
 }
 
-async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPath,cwd){
-  const home=await privateDirectory(tmpdir());
+async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPath,cwd,tempDir){
+  const home=await privateDirectory(tempDir);
   try {
     const config=join(home,'config'),cache=join(home,'cache');
     for(const path of [config,cache]){await mkdir(path,{mode:0o700});await chmod(path,0o700);}
@@ -86,270 +71,165 @@ async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPat
   }finally{await rm(home,{recursive:true,force:true});}
 }
 
-export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false,timeout=600000,clock=()=>Date.now(),credentials,authorizeScheduled}={}){
-  let tasks,initializing,busy=false,ticking=false,stopped=false;
-  const history=createRunHistory({stateDir});
-  const controllers=new Set();
-  const pendingOccurrences=new Map();
-  const lifetime=new AbortController();
-  const stamp=()=>new Date(clock()).toISOString();
-  const stateFile=stateDir&&join(stateDir,'tasks.json');
-  const boundedSignal=signal=>AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(timeout)]);
-  const authorized=(uid,signal)=>(path,access)=>{
-    if(signal.aborted)fail('operation_interrupted',409);
-    return shares.authorize(uid,path,access);
-  };
-  async function save(nextTasks=tasks){
-    const path=join(stateDir,'tasks-'+randomUUID()+'.tmp');
-    let handle;
-    try{
-      handle=await open(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
-      await handle.chmod(0o600);await handle.writeFile(JSON.stringify(nextTasks));await handle.sync();await handle.close();handle=undefined;
-      await rename(path,stateFile);
-      const parent=await open(stateDir,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
-      try{await parent.sync();}finally{await parent.close();}
+
+export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async()=>false,timeout=600000,clock=Date.now,credentials,authorizeScheduled}={}){
+ const store=createStateStore({stateDir,clock});
+ let initializing,busy=false,ticking=false,stopped=false;
+ const lifetime=new AbortController(),controllers=new Set(),pendingOccurrences=new Map();
+ const tempRoot=tempDir??(stateDir&&join(stateDir,'tmp'));
+ const stamp=()=>new Date(clock()).toISOString();
+ const boundedSignal=signal=>AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(timeout)]);
+ const authorized=(uid,signal)=>(path,access)=>{if(signal.aborted)fail('operation_interrupted',409);return shares.authorize(uid,path,access);};
+ const find=async id=>{const task=(await store.listTasks()).find(t=>t.id===id);if(!task)fail('task_not_found',404);return task;};
+ const targetFor=async task=>{const target=(await store.listTargets()).find(a=>a.id===task.targetId);if(!target)fail('target_not_found',404);return target;};
+ const virtual=(task,target)=>({...task,connection:Object.fromEntries(['host','port','datastore','namespace','authMethod','tokenId','username','fingerprint'].filter(k=>target[k]!==undefined).map(k=>[k,target[k]]))});
+ const keyOf=(task,target)=>executionKey(task,target);
+ async function record(task,kind,trigger,state,detail){
+  const target=await targetFor(task),run={id:randomUUID(),taskId:task.id,kind,trigger,state,startedAt:stamp(),...(state!=='running'?{finishedAt:stamp()}:{}),...(detail?{detail}:{}),configurationKey:keyOf(task,target),targetId:target.id,targetRevision:target.revision,targetName:target.name,targetSummary:`${target.host}:${target.port} · ${target.datastore} / ${target.namespace||'根命名空间'}`};
+  await store.upsertRun(run);return run;
+ }
+ async function init(){
+  if(initializing)return initializing;
+  initializing=(async()=>{
+   await store.init();
+   if(!tempRoot||!isAbsolute(tempRoot))fail('workflow_unavailable',503);
+   const made=await mkdir(tempRoot,{recursive:true,mode:0o700});if(made)await chmod(tempRoot,0o700);
+   const st=await lstat(tempRoot);if(!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o7777)!==0o700)fail('storage_unavailable',503);
+   credentials??=createCredentialVault({stateDir:join(await realpath(stateDir),'credentials')});
+   for(const task of await store.listTasks())if(task.schedule.enabled){
+    if(!(await credentials.capabilities()).available||typeof authorizeScheduled!=='function'){
+     await record(task,'backup','schedule','skipped','credential_unavailable');await store.saveSchedule(task.id,{enabled:false});await credentials.remove(task.id).catch(()=>{});
+    }else if(Date.parse(task.schedule.nextRunAt)<clock()){
+     await record(task,'backup','schedule','skipped','schedule_missed');await store.saveSchedule(task.id,{...task.schedule,nextRunAt:nextOccurrence(calendarOf(task.schedule),clock())});
     }
-    catch{await rm(path,{force:true}).catch(()=>{});fail('storage_unavailable',503);}
-    finally{await handle?.close().catch(()=>{});}
-  }
-  async function init(){
-    if(!stateDir||!isAbsolute(stateDir))fail('workflow_unavailable',503);
-    if(initializing)return initializing;
-    initializing=(async()=>{
-      await mkdir(stateDir,{recursive:true,mode:0o700});await chmod(stateDir,0o700);
-      credentials??=createCredentialVault({stateDir:join(await realpath(stateDir),'credentials')});
-      try{tasks=JSON.parse(await readFile(stateFile,'utf8'));}
-      catch(error){if(error.code==='ENOENT')tasks=[];else fail('storage_unavailable',503);}
-      if(!Array.isArray(tasks)||tasks.length>1000)fail('storage_unavailable',503);
-      tasks=tasks.map(task=>{
-        if(!uuid.test(task.id)||task.backupId!=='gui-'+task.id||task.archive!=='data.pxar'||!states.has(task.state))fail('storage_unavailable',503);
-        const source=assertRelative(task.source,{allowEmpty:true});
-        const connection=connectionMetadata(task.connection);
-        let lastRun;
-        if(task.lastRun&&typeof task.lastRun.id==='string'&&uuid.test(task.lastRun.id)){
-          try{
-            const projected=Object.fromEntries(Object.entries(task.lastRun).filter(([key])=>['id','kind','trigger','state','startedAt','finishedAt','detail','snapshot','archive','destination','shareId'].includes(key)));
-            const {taskId:ignored,...safe}=validateRun({...projected,taskId:task.id,trigger:projected.trigger??'manual'});lastRun=safe;
-          }catch{fail('storage_unavailable',503);}
-        }
-        const stored=task.schedule??{enabled:false};
-        if(!inputKeys(stored,['enabled','time','timeZone','ownerUid','nextRunAt'])||typeof stored.enabled!=='boolean'||!stored.enabled&&Object.keys(stored).some(key=>key!=='enabled'))fail('storage_unavailable',503);
-        let calendar;try{calendar=parseSchedule(stored.enabled?{enabled:true,time:stored.time,timeZone:stored.timeZone}:{enabled:false});}catch{fail('storage_unavailable',503);}
-        const schedule=calendar.enabled?{...calendar,ownerUid:task.schedule.ownerUid,nextRunAt:task.schedule.nextRunAt}:calendar;
-        if(calendar.enabled&&(!Number.isInteger(schedule.ownerUid)||schedule.ownerUid<0||schedule.ownerUid>0xfffffffe||typeof schedule.nextRunAt!=='string'||!Number.isFinite(Date.parse(schedule.nextRunAt))||new Date(schedule.nextRunAt).toISOString()!==schedule.nextRunAt))fail('storage_unavailable',503);
-        const result={id:task.id,name:task.name,shareId:task.shareId,source,connection,archive:'data.pxar',backupId:task.backupId,state:task.state,schedule,...(lastRun?{lastRun}:{})};
-        if(typeof task.manualBackupAt==='string'&&Number.isFinite(Date.parse(task.manualBackupAt))&&task.manualBackupFor===configurationHash(result))Object.assign(result,{manualBackupAt:task.manualBackupAt,manualBackupFor:task.manualBackupFor});
-        if(schedule.enabled&&!result.manualBackupAt)fail('storage_unavailable',503);
-        return result;
-      });
-      for(const task of tasks)if(task.state==='running'){
-        task.state='interrupted';
-        task.lastRun={id:randomUUID(),kind:'backup',trigger:'manual',startedAt:stamp(),...task.lastRun,state:'interrupted',detail:'operation_interrupted',finishedAt:new Date(Math.max(clock(),Date.parse(task.lastRun?.startedAt)||0)).toISOString()};
-      }
-      await save();
-      for(const task of tasks){
-        if(task.lastRun&&uuid.test(task.lastRun.id))await history.upsert({...task.lastRun,taskId:task.id,trigger:task.lastRun.trigger??'manual'});
-        if(task.schedule.enabled&&(!(await credentials.capabilities()).available||typeof authorizeScheduled!=='function')){
-          await skipped(task,'credential_unavailable');task.schedule={enabled:false};await save();await credentials.remove(task.id).catch(()=>{});continue;
-        }
-        if(task.schedule.enabled&&Date.parse(task.schedule.nextRunAt)<clock()){
-          await skipped(task,'schedule_missed');task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());await save();
-        }
-      }
-    })();
-    return initializing;
-  }
-  const publicCopy=value=>JSON.parse(JSON.stringify(value));
-  const find=id=>{const task=tasks.find(task=>task.id===id);if(!task)fail('task_not_found',404);return task;};
-  async function configuration(uid,body){
-    if(!inputKeys(body,['name','shareId','source','connection'])||typeof body.name!=='string'||!body.name.trim()||body.name.length>60||/[\x00-\x1f\x7f]/.test(body.name)||typeof body.shareId!=='string')fail('invalid_task');
-    const connection=connectionMetadata(body.connection),source=assertRelative(body.source,{allowEmpty:true});
-    await shares.resolve(uid,body.shareId,'read');
-    return {name:body.name.trim(),shareId:body.shareId,source,connection};
-  }
-  const settings=(task,body)=>{
-    requireRevision(task,body);
-    if(typeof body.secret!=='string'||!parseConnection({...task.connection,secret:body.secret}))fail('invalid_connection');
-    return parseConnection({...task.connection,secret:body.secret});
-  };
-  const argumentsFor=task=>['--repository',parseConnection({...task.connection,secret:'validation-only'}).repository,...(task.connection.namespace?['--ns',task.connection.namespace]:[])];
-  async function snapshotsFor(task,credential,signal){
-    const rows=await runCli(cliPath,['snapshot','list','host/'+task.backupId,...argumentsFor(task),'--output-format','json'],credential,signal,timeout,true);
-    const result=[];
-    for(const row of rows){
-      if(row['backup-type']!=='host'||row['backup-id']!==task.backupId||!Number.isSafeInteger(row['backup-time'])||row['backup-time']<1)continue;
-      const date=new Date(row['backup-time']*1000);
-      if(!Number.isFinite(date.getTime()))continue;
-      const snapshot='host/'+task.backupId+'/'+date.toISOString().replace('.000Z','Z');
-      const files=await runCli(cliPath,['snapshot','files',snapshot,...argumentsFor(task),'--output-format','json'],credential,signal,timeout,true);
-      const archives=files.some(file=>file.filename==='data.pxar.didx')?['data.pxar']:[];
-      if(archives.length)result.push({snapshot,archives});
-      if(result.length>=1000)break;
+   }
+  })();return initializing;
+ }
+ async function exclusive(fn){
+  await init();if(stopped)fail('operation_interrupted',409);if(busy)fail('operation_busy',409);busy=true;
+  try{return await fn();}finally{try{for(const [id,expected] of pendingOccurrences){const task=(await store.listTasks()).find(t=>t.id===id);if(task?.schedule.enabled&&task.schedule.nextRunAt===expected)await store.saveSchedule(id,{...task.schedule,nextRunAt:nextOccurrence(calendarOf(task.schedule),clock())});pendingOccurrences.delete(id);}}finally{busy=false;}}
+ }
+ async function resolveExecution(uid,id,body,scheduledSecret){
+  const task=await find(id);requireRevision(task,body);
+  await shares.resolve(uid,task.shareId,'read');
+  const target=await targetFor(task);
+  // The manual Target store never supplies a scheduling credential.
+  const secret=scheduledSecret===undefined?(await store.resolveTarget(target.id)).secret:scheduledSecret;
+  const execution=virtual(task,target),credential=parseConnection({...execution.connection,secret});if(!credential)fail('credential_missing',409);
+  return {task:execution,credential};
+ }
+ const argumentsFor=task=>['--repository',parseConnection({...task.connection,secret:'validation-only'}).repository,...(task.connection.namespace?['--ns',task.connection.namespace]:[])];
+ async function snapshotsFor(task,credential,signal){
+  const rows=await runCli(cliPath,['snapshot','list','host/'+task.backupId,...argumentsFor(task),'--output-format','json'],credential,signal,timeout,true,undefined,undefined,tempRoot),result=[];
+  for(const row of rows){
+   if(row['backup-type']!=='host'||row['backup-id']!==task.backupId||!Number.isSafeInteger(row['backup-time'])||row['backup-time']<1)continue;
+   const date=new Date(row['backup-time']*1000);if(!Number.isFinite(date.getTime()))continue;
+   const snapshot='host/'+task.backupId+'/'+date.toISOString().replace('.000Z','Z');
+   const files=await runCli(cliPath,['snapshot','files',snapshot,...argumentsFor(task),'--output-format','json'],credential,signal,timeout,true,undefined,undefined,tempRoot);
+   if(files.some(file=>file.filename==='data.pxar.didx'))result.push({snapshot,archives:['data.pxar']});if(result.length>=1000)break;
+  }return result;
+ }
+ async function perform(uid,id,kind,body,signal,action,trigger='manual',locked=false,scheduledSecret){
+  const execute=async()=>{
+   const current=await find(id);requireRevision(current,body);
+   const run=await record(current,kind,trigger,'running');
+   try{
+    const {task,credential}=await resolveExecution(uid,id,body,scheduledSecret);
+    if(!await ensureCli())fail('cli_unavailable',503);
+    Object.assign(run,await action(task,credential));run.state='succeeded';
+   }catch(error){run.state=error.code==='operation_interrupted'?'interrupted':'failed';run.detail=safeDetail(error.code);run.finishedAt=stamp();await store.upsertRun(run);throw Object.assign(new Error(run.detail),{code:run.detail,status:error.status??502});}
+   run.finishedAt=stamp();await store.upsertRun(run);return run;
+  };return locked?execute():exclusive(execute);
+ }
+ const api={
+  async list(){await init();return store.listTasks();},
+  async targets(){await init();return store.listTargets();},
+  async runs(id){await init();return store.listRuns(id);},
+  async createTarget(uid,body){return exclusive(()=>store.createTarget(body));},
+  async updateTarget(uid,id,body){return exclusive(()=>store.updateTarget(id,body));},
+  async deleteTarget(uid,id,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(()=>store.deleteTarget(id,body.expectedRevision));},
+  async testTarget(uid,id,body,signal){
+   if(!inputKeys(body,['expectedRevision']))fail('invalid_task');signal=boundedSignal(signal);
+   return exclusive(async()=>{const target=(await store.listTargets()).find(a=>a.id===id);if(!target)fail('target_not_found',404);if(body.expectedRevision!==target.revision)fail('target_changed',409);
+    const {secret}=await store.resolveTarget(id);if(!await ensureCli())fail('cli_unavailable',503);
+    const task=virtual({},target);return testConnection(cliPath,parseConnection({...task.connection,secret}),signal,Math.min(timeout,15000),tempRoot);
+   });
+  },
+  async create(uid,body){return exclusive(async()=>{const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');return store.createTask(body);});},
+  async update(uid,id,body){return exclusive(async()=>{requireRevision(await find(id),body);const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');const task=await store.updateTask(id,body);if(!task.schedule.enabled)await credentials.remove(id);return task;});},
+  async deleteTask(uid,id,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(async()=>{const result=await store.deleteTask(id,body.expectedRevision);await credentials.remove(id);return result;});},
+  async deleteRun(uid,id,runId,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(()=>store.deleteRun(id,runId,body.expectedRevision));},
+  async scheduling(){await init();const available=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available,reason:available?undefined:'credential_unavailable'};},
+  async configureSchedule(uid,id,body){return exclusive(async()=>{
+   if(!inputKeys(body,['enabled','time','timeZone','secret','expectedRevision']))fail('invalid_schedule');
+   const task=await find(id);requireRevision(task,body);
+   const schedule=parseSchedule(body.enabled?{enabled:body.enabled,time:body.time,timeZone:body.timeZone}:{enabled:body.enabled});
+   if(!schedule.enabled){if(Object.keys(body).some(k=>!['enabled','expectedRevision'].includes(k)))fail('invalid_schedule');await credentials.remove(id);return store.saveSchedule(id,{enabled:false});}
+   if(!task.manualBackupAt)fail('manual_backup_required',409);
+   if(!(await api.scheduling()).available)fail('credential_unavailable',503);
+   if(await authorizeScheduled(uid,task)!==true)fail('authorization_required',403);
+   await shares.resolve(uid,task.shareId,'read');const target=await targetFor(task),all=await store.listTargets();
+   if(target.authMethod!=='token'||!target.namespace||(await store.listTasks()).some(other=>other.id!==id&&all.some(a=>a.id===other.targetId&&a.host===target.host&&a.port===target.port&&a.tokenId===target.tokenId)))fail('token_scope_unverified',403);
+   const execution=virtual(task,target);if(!parseConnection({...execution.connection,secret:body.secret}))fail('invalid_connection');
+   await credentials.put(binding(execution,uid),body.secret);
+   try{return await store.saveSchedule(id,{...schedule,ownerUid:uid,nextRunAt:nextOccurrence(schedule,clock())});}catch(e){await credentials.remove(id).catch(()=>{});throw e;}
+  });},
+  async tick(){
+   if(ticking||stopped)return;ticking=true;
+   try{
+    await init();let reserved=busy;
+    const occurrences=(await store.listTasks()).filter(t=>t.schedule.enabled).map(task=>{const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy:reserved});if(decision==='run')reserved=true;return {task,decision};});
+    for(const {task,decision} of occurrences){
+     if(decision==='wait')continue;
+     if(busy){if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await record(task,'backup','schedule','skipped',decision==='missed'?'schedule_missed':'schedule_blocked');}continue;}
+     try{await exclusive(async()=>{
+      const fresh=await find(task.id);if(!fresh.schedule.enabled||fresh.schedule.nextRunAt!==task.schedule.nextRunAt)return;
+      await store.saveSchedule(task.id,{...fresh.schedule,nextRunAt:nextOccurrence(calendarOf(fresh.schedule),clock())});
+      if(decision!=='run'){await record(fresh,'backup','schedule','skipped',decision==='blocked'?'schedule_blocked':'schedule_missed');return;}
+      let secret='';const previous=fresh.lastRun?.id;
+      try{
+       if(!(await api.scheduling()).available)fail('credential_unavailable',503);
+       if(await authorizeScheduled(fresh.schedule.ownerUid,fresh)!==true)fail('authorization_required',403);
+       await shares.resolve(fresh.schedule.ownerUid,fresh.shareId,'read');
+       secret=await credentials.get(binding(virtual(fresh,await targetFor(fresh)),fresh.schedule.ownerUid));
+       if(stopped)fail('operation_interrupted',409);
+       const controller=new AbortController();controllers.add(controller);
+       try{await api.backup(fresh.schedule.ownerUid,fresh.id,{},controller.signal,'schedule',true,secret);}finally{controllers.delete(controller);}
+      }catch(e){if((await find(task.id)).lastRun?.id===previous)await record(fresh,'backup','schedule','failed',safeDetail(e.code));await store.saveSchedule(task.id,{enabled:false});await credentials.remove(task.id).catch(()=>{});}finally{secret='';}
+     });}catch(e){if(e.code!=='operation_busy')throw e;if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await record(task,'backup','schedule','skipped','schedule_blocked');}}
     }
-    return result;
-  }
-  async function exclusive(fn){
-    await init();if(stopped)fail('operation_interrupted',409);if(busy)fail('operation_busy',409);busy=true;
-    try{return await fn();}finally{
-      try{
-        let changed=false;
-        for(const [id,expected] of pendingOccurrences){
-          const task=tasks.find(item=>item.id===id);
-          if(task?.schedule.enabled&&task.schedule.nextRunAt===expected){task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());changed=true;}
-          pendingOccurrences.delete(id);
-        }
-        if(changed)await save();
-      }finally{busy=false;}
-    }
-  }
-  async function perform(uid,id,kind,body,signal,action,trigger='manual',locked=false){
-    const execute=async()=>{
-      const task=find(id),credential=settings(task,body);
-      const run={id:randomUUID(),kind,trigger,state:'running',startedAt:stamp()};
-      await history.upsert({...run,taskId:task.id});
-      task.state='running';task.lastRun=run;await save();
-      try{
-        // Re-query authorization before reading any share or contacting the repository.
-        await shares.resolve(uid,task.shareId,'read');
-        if(!await ensureCli())fail('cli_unavailable',503);
-        Object.assign(run,await action(task,credential));run.state='succeeded';task.state='succeeded';
-        if(kind==='backup'&&trigger==='manual'){task.manualBackupAt=stamp();task.manualBackupFor=configurationHash(task);}
-      }catch(error){
-        run.state=error.code==='operation_interrupted'?'interrupted':'failed';task.state=run.state;
-        run.detail=safeDetail(error.code);run.finishedAt=stamp();await save();await history.upsert({...run,taskId:task.id});
-        throw Object.assign(new Error(run.detail),{code:run.detail,status:error.status??502});
-      }
-      run.finishedAt=stamp();await save();await history.upsert({...run,taskId:task.id});return publicCopy(run);
-    };
-    return locked?execute():exclusive(execute);
-  }
-  async function skipped(task,detail){
-    await history.upsert({taskId:task.id,id:randomUUID(),kind:'backup',trigger:'schedule',state:'skipped',detail,startedAt:stamp(),finishedAt:stamp()});
-  }
-  const api={
-    async list(){await init();return publicCopy(tasks);},
-    async runs(id){await init();find(id);return history.list(id);},
-    async scheduling(){await init();const ready=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available:ready,reason:ready?undefined:'credential_unavailable'};},
-    async configureSchedule(uid,id,body){return exclusive(async()=>{
-      if(!inputKeys(body,['enabled','time','timeZone','secret','expectedRevision']))fail('invalid_schedule');
-      const task=find(id);
-      requireRevision(task,body);
-      const schedule=parseSchedule(body.enabled?{enabled:body.enabled,time:body.time,timeZone:body.timeZone}:{enabled:body.enabled});
-      if(!schedule.enabled){
-        if(Object.keys(body).some(key=>!['enabled','expectedRevision'].includes(key)))fail('invalid_schedule');
-        const next={...task,schedule:{enabled:false}};
-        const nextTasks=tasks.map(item=>item.id===id?next:item);await save(nextTasks);tasks=nextTasks;
-        await credentials.remove(id);return publicCopy(next);
-      }
-      if(task.manualBackupFor!==configurationHash(task)||!task.manualBackupAt)fail('manual_backup_required',409);
-      if(!(await api.scheduling()).available)fail('credential_unavailable',503);
-      if(await authorizeScheduled(uid,publicCopy(task))!==true)fail('authorization_required',403);
-      await shares.resolve(uid,task.shareId,'read');
-      if(task.connection.authMethod!=='token'||!task.connection.namespace||tasks.some(other=>other.id!==id&&other.connection.host===task.connection.host&&other.connection.port===task.connection.port&&other.connection.tokenId===task.connection.tokenId))fail('token_scope_unverified',403);
-      settings(task,body);
-      await credentials.put(binding(task,uid),body.secret);
-      const next={...task,schedule:{...schedule,ownerUid:uid,nextRunAt:nextOccurrence(schedule,clock())}};
-      const nextTasks=tasks.map(item=>item.id===id?next:item);
-      try{await save(nextTasks);tasks=nextTasks;return publicCopy(next);}catch(error){await credentials.remove(id).catch(()=>{});throw error;}
-    });},
-    async tick(){
-      if(ticking||stopped)return;
-      ticking=true;
-      try{
-        await init();
-        let reserved=busy;
-        const occurrences=tasks.filter(item=>item.schedule.enabled).map(task=>{
-          const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy:reserved});
-          if(decision==='run')reserved=true;
-          return {task,decision};
-        });
-        for(const {task,decision} of occurrences){
-          if(decision==='wait')continue;
-          if(busy){
-            if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await skipped(task,decision==='missed'?'schedule_missed':'schedule_blocked');}
-            continue;
-          }
-          let secret='';const previousRun=task.lastRun?.id;
-          try{
-            await exclusive(async()=>{
-              if(find(task.id)!==task||!task.schedule.enabled)return;
-              try{
-              // All task metadata writes share the executor lock. Commit and
-              // sync advancement before any credential access or CLI work.
-              task.schedule.nextRunAt=nextOccurrence(calendarOf(task.schedule),clock());await save();
-              if(decision!=='run'){await skipped(task,decision==='blocked'?'schedule_blocked':'schedule_missed');return;}
-              if(!(await api.scheduling()).available)fail('credential_unavailable',503);
-              if(await authorizeScheduled(task.schedule.ownerUid,publicCopy(task))!==true)fail('authorization_required',403);
-              await shares.resolve(task.schedule.ownerUid,task.shareId,'read');
-              secret=await credentials.get(binding(task,task.schedule.ownerUid));
-              if(stopped)fail('operation_interrupted',409);
-              const controller=new AbortController();controllers.add(controller);
-              try{await api.backup(task.schedule.ownerUid,task.id,{secret},controller.signal,'schedule',true);}
-              finally{controllers.delete(controller);}
-              }catch(error){
-            const detail=safeDetail(error.code);
-            const last=task.lastRun;
-            if(last?.id===previousRun||last?.trigger!=='schedule'){
-              const run={id:randomUUID(),kind:'backup',trigger:'schedule',state:'failed',startedAt:stamp(),finishedAt:stamp(),detail};
-              task.state='failed';task.lastRun=run;await history.upsert({...run,taskId:task.id});
-            }
-            // No retry with stale authority or broken credentials. An explicit
-            // new setup is required after any scheduled failure.
-            task.schedule={enabled:false};await save();await credentials.remove(task.id).catch(()=>{});
-              }
-            });
-          }catch(error){
-            if(error.code!=='operation_busy')throw error;
-            if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await skipped(task,'schedule_blocked');}
-          }finally{secret='';}
-        }
-      }finally{ticking=false;}
-    },
-    stop(){stopped=true;lifetime.abort();for(const controller of controllers)controller.abort();},
-    async create(uid,body){return exclusive(async()=>{
-      const config=await configuration(uid,body);
-      if(tasks.length>=1000)fail('size_limit',413);
-      const id=randomUUID(),task={id,...config,archive:'data.pxar',backupId:'gui-'+id,state:'idle',schedule:{enabled:false}};
-      const nextTasks=[...tasks,task];await save(nextTasks);tasks=nextTasks;return publicCopy(task);
-    });},
-    async update(uid,id,body){return exclusive(async()=>{
-      const previous=find(id);requireRevision(previous,body);
-      if(!inputKeys(body,['name','shareId','source','connection','expectedRevision']))fail('invalid_task');
-      const {expectedRevision,...metadata}=body,config=await configuration(uid,metadata);
-      const changed=previous.shareId!==config.shareId||previous.source!==config.source||JSON.stringify(previous.connection)!==JSON.stringify(config.connection);
-      const task={...previous,...config};
-      if(changed){task.state='idle';delete task.lastRun;delete task.manualBackupAt;delete task.manualBackupFor;task.schedule={enabled:false};await credentials.remove(id);}
-      const nextTasks=tasks.map(item=>item.id===id?task:item);
-      await save(nextTasks);tasks=nextTasks;return publicCopy(task);
-    });},
-    async backup(uid,id,body,signal,trigger='manual',locked=false){
-      if(!inputKeys(body,['secret','expectedRevision']))fail('invalid_task');
+   }finally{ticking=false;}
+  },
+  stop(){stopped=true;lifetime.abort();for(const c of controllers)c.abort();},
+  async close(){api.stop();await store.close();},
+    async backup(uid,id,body,signal,trigger='manual',locked=false,scheduledSecret){
+      if(!inputKeys(body,['expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       return perform(uid,id,'backup',body,signal,async(task,credential)=>{
         const grant=await shares.resolve(uid,task.shareId,'read');
-        const stage=await privateDirectory(tmpdir());
+        const stage=await privateDirectory(tempRoot);
         try{
           const source=await stageSource(grant.path,task.source,stage,authorized(uid,signal));
           const time=Math.floor(clock()/1000);
-          await runCli(cliPath,['backup','data.pxar:'+source.sourcePath,...argumentsFor(task),'--backup-type','host','--backup-id',task.backupId,'--backup-time',String(time),'--crypt-mode','none'],credential,signal,timeout);
+          await runCli(cliPath,['backup','data.pxar:'+source.sourcePath,...argumentsFor(task),'--backup-type','host','--backup-id',task.backupId,'--backup-time',String(time),'--crypt-mode','none'],credential,signal,timeout,false,undefined,undefined,tempRoot);
           const snapshot='host/'+task.backupId+'/'+new Date(time*1000).toISOString().replace('.000Z','Z');
           if(!(await snapshotsFor(task,credential,signal)).some(row=>row.snapshot===snapshot))fail('cli_failed',502);
           return {snapshot,archive:'data.pxar'};
         }finally{await rm(stage,{recursive:true,force:true});}
-      },trigger,locked);
+      },trigger,locked,scheduledSecret);
     },
     async snapshots(uid,id,body,signal){
-      if(!inputKeys(body,['secret','expectedRevision']))fail('invalid_task');
+      if(!inputKeys(body,['expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       return exclusive(async()=>{
-        const task=find(id),credential=settings(task,body);
+        const {task,credential}=await resolveExecution(uid,id,body);
         await shares.resolve(uid,task.shareId,'read');
         if(!await ensureCli())fail('cli_unavailable',503);
         return snapshotsFor(task,credential,signal);
       });
     },
     async restore(uid,id,body,signal){
-      if(!inputKeys(body,['secret','snapshot','archive','shareId','destination','expectedRevision']))fail('invalid_task');
+      if(!inputKeys(body,['snapshot','archive','shareId','destination','expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       if(typeof body.destination!=='string'||body.destination.length>1024)fail('invalid_path');
       assertRelative(body.destination);
@@ -369,7 +249,7 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
           // The real CLI opens every supplied target ancestor for reading.
           // Start in our private stage so protected fnOS ancestors only need
           // kernel traversal permission; never widen their permissions.
-          await runCli(cliPath,['restore',body.snapshot,'data.pxar','payload',...argumentsFor(task),'--crypt-mode','none','--ignore-ownership','true'],credential,signal,timeout,false,payload,stage);
+          await runCli(cliPath,['restore',body.snapshot,'data.pxar','payload',...argumentsFor(task),'--crypt-mode','none','--ignore-ownership','true'],credential,signal,timeout,false,payload,stage,tempRoot);
           await publishRestore(grant.path,body.destination,payload,(path,access)=>{
             if(signal.aborted)fail('operation_interrupted',409);
             return access==='read'&&inside(stage,path)?Promise.resolve():shares.authorize(uid,path,access);
@@ -378,6 +258,5 @@ export function createWorkflow({stateDir,cliPath,shares,ensureCli=async()=>false
         }finally{await rm(stage,{recursive:true,force:true});}
       });
     },
-  };
-  return api;
+ };return api;
 }
