@@ -342,7 +342,7 @@ test('cross-filesystem restore publishes two files with SHA-256 and private mode
 test('cross-filesystem competing destination stays unchanged and only this operation payload is cleaned', {skip:!linux}, async t=>{
   const f=await crossFixture(t);await twoFiles(f.restored);let inserted=false;
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
-    if(!inserted&&access==='read'&&name.endsWith('/one.txt')){inserted=true;await fs.mkdir(path.join(f.share,'new-copy'),{mode:0o755});await fs.writeFile(path.join(f.share,'new-copy/keep'),'existing');}
+    if(!inserted&&access==='read'&&name.endsWith('/one.txt')){inserted=true;await fs.mkdir(path.join(f.share,'new-copy'),{mode:0o755});await fs.chmod(path.join(f.share,'new-copy'),0o755);await fs.writeFile(path.join(f.share,'new-copy/keep'),'existing');}
   }),errorCode('target_exists',409));
   assert.equal(inserted,true);assert.equal(await fs.readFile(path.join(f.share,'new-copy/keep'),'utf8'),'existing');
   assert.equal((await fs.stat(path.join(f.share,'new-copy'))).mode&0o777,0o755);
