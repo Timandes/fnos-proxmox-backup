@@ -6,6 +6,13 @@ import {createServer} from 'vite';
 
 const subject=await import('./src/proxmox-backup-ui-state.mjs').catch(error=>{if(error.code==='ERR_MODULE_NOT_FOUND')return {};throw error;});
 const saved={id:'one',name:'Documents',shareId:'shared',source:'Projects',state:'idle',targetId:'target',revision:1,targetRevision:1,connection:{host:'backup.example.com',port:8007,datastore:'main',namespace:'',authMethod:'token',tokenId:'backup@pbs!gui',fingerprint:''}};
+test('normal HTTP production page does not require HTTPS or disable management by protocol',async t=>{
+ const previousLocation=globalThis.location,previousWindow=globalThis.window;
+ t.after(()=>{if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;if(previousWindow===undefined)delete globalThis.window;else globalThis.window=previousWindow;});
+ globalThis.location={protocol:'http:',href:'http://desktop.example.test:5666/app/proxmox-backup/'};globalThis.window={origin:'http://desktop.example.test:5666'};
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');const html=renderToStaticMarkup(React.createElement(BackupApp,{embedded:false}));assert(!html.includes('当前通过 HTTP'));assert(!html.includes('HTTPS 桌面'));assert(!html.includes('role="alert"'));globalThis.window.origin='null';const opaque=renderToStaticMarkup(React.createElement(BackupApp,{embedded:false}));assert.match(opaque,/页面来源不可用/);assert(!opaque.includes('当前通过 HTTP'));}finally{await vite.close();}
+});
 test('relative scope rejects escape and absolute input without rejecting ordinary folder names',()=>{
   assert.equal(typeof subject.validRelativePath,'function');
   for(const value of ['../outside','/root','folder/../outside','C:\\data','folder\\escape','a\0b'])assert.equal(subject.validRelativePath(value),false,value);
@@ -36,7 +43,7 @@ test('initial production workspace offers navigation without auto-opening forms 
     const html=renderToStaticMarkup(React.createElement(BackupApp,{secure:false,embedded:false}));
     assert.match(html,/主导航/);assert.match(html,/备份任务/);assert.match(html,/快照与恢复/);assert.match(html,/备份目标/);assert.match(html,/应用状态/);
     assert(!html.includes('<form'));assert(!html.includes('type="password"'));assert(!html.includes('aria-label="操作面板"'));
-    assert.match(html,/HTTPS/);
+    assert.match(html,/页面来源不可用/);
   }finally{await vite.close();}
 });
 

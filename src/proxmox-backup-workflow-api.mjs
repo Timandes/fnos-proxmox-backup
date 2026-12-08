@@ -50,8 +50,8 @@ const messages = {
   storage_unavailable: '无法访问应用的私有任务存储。',
   administrator_required: '需要飞牛管理员权限。',
   invalid_gateway_identity: '请从飞牛桌面以管理员身份打开应用。',
-  same_origin_required: '安全入口信息缺失，请从可信的 HTTPS 浏览器标签页打开应用。',
-  secure_context_required: '请通过可信的 HTTPS 浏览器标签页执行操作。',
+  same_origin_required: '同源校验未通过，请刷新飞牛桌面后重新打开应用。',
+  secure_context_required: '当前页面来源不可用，请从飞牛桌面重新打开应用。',
   transport_failed: '未收到有效结果。请刷新任务状态，确认上次操作的结果后再操作。',
   unknown: '操作未完成。为保护凭据，不显示原始错误或日志。',
 };
@@ -70,14 +70,16 @@ function failure(code) {
   return Object.assign(new Error(workflowMessage(safeCode)), {code:safeCode});
 }
 
+let csrfToken='';
 export async function workflowRequest(path, {method = 'GET', body, secure = false} = {}, transport = fetch) {
   if (method !== 'GET' && !secure) throw failure('secure_context_required');
+  if(path==='status'&&method==='GET')csrfToken='';
   let response;
   let result;
   try {
     response = await transport('./api/' + path, {
       method, mode:'same-origin', cache:'no-store', redirect:'error',
-      headers: method === 'GET' ? undefined : {'Content-Type':'application/json'},
+      headers: method === 'GET' ? undefined : {'Content-Type':'application/json',...(csrfToken?{'X-PB-CSRF':csrfToken}:{})},
       body: method === 'GET' ? undefined : JSON.stringify(body),
     });
     result = await response.json();
@@ -85,6 +87,7 @@ export async function workflowRequest(path, {method = 'GET', body, secure = fals
     throw failure('transport_failed');
   }
   if (!response.ok) throw failure(result?.error??result?.detail??result?.state);
+  if(path==='status'&&method==='GET'){const token=response.headers?.get('X-PB-CSRF');csrfToken=typeof token==='string'&&/^[a-f0-9]{64}$/.test(token)?token:'';}
   return result;
 }
 

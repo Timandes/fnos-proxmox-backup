@@ -5,6 +5,15 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import {workflowRequest, credentialOperation, workflowMessage, workflowState} from './src/proxmox-backup-workflow-api.mjs';
 
+test('status CSRF response header is reused only in memory and cleared on failed refresh',async()=>{
+ const token='a'.repeat(64);await workflowRequest('status',{},async()=>({ok:true,headers:{get:name=>name==='X-PB-CSRF'?token:null},json:async()=>({cli:{state:'ready'}})}));
+ let sent;const transport=async(url,options)=>{sent={url,options};return {ok:true,json:async()=>({tasks:[]})};};
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{name:'Synthetic'}},transport);
+ assert.equal(sent.options.headers['X-PB-CSRF'],token);assert(!sent.url.includes(token));assert(!sent.options.body.includes(token));
+ await assert.rejects(workflowRequest('status',{},async()=>({ok:false,json:async()=>({error:'administrator_required'})})),{code:'administrator_required'});
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},transport);assert(!Object.hasOwn(sent.options.headers,'X-PB-CSRF'));
+});
+
 test('single-operation credentials clear before transport and travel only in JSON POST body', async () => {
   const input = {value: 'synthetic-once-secret'};
   const form = {elements: {namedItem: name => name === 'secret' ? input : null}};
@@ -24,7 +33,7 @@ test('single-operation credentials clear before transport and travel only in JSO
   assert.deepEqual(JSON.parse(request.options.body), {secret:'synthetic-once-secret'});
 });
 
-test('insecure actions clear credential but never contact transport', async () => {
+test('invalid-origin actions clear credential but never contact transport', async () => {
   const input = {value:'synthetic-secret'};
   const form = {elements:{namedItem:() => input}};
   let calls = 0;
@@ -61,12 +70,12 @@ test('failed and interrupted runs remain visibly distinct from success', () => {
   assert(!workflowState('malicious success text').includes('success'));
 });
 
-test('workflow blocks HTTP forms and explains safe limits', async () => {
+test('workflow blocks invalid-origin forms and explains safe limits', async () => {
   const vite = await createServer({configFile:false, optimizeDeps:{noDiscovery:true,include:[]}, server:{middlewareMode:true, ws:false}, appType:'custom'});
   try {
     const {ManualWorkflow} = await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
     const insecure = renderToStaticMarkup(React.createElement(ManualWorkflow, {secure:false}));
-    assert.match(insecure, /HTTPS/);
+    assert.match(insecure, /页面来源不可用/);
     assert.match(insecure, /64 MiB/);
     assert.match(insecure, /4096/);
     assert.match(insecure, /客户端加密/);

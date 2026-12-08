@@ -48,7 +48,7 @@ test('unavailable or insecure scheduling never renders a credential enablement f
     assert(!html.includes('synthetic-sensitive-reason'));
   }
   const html = render('ScheduleControls', {task,secure:false,capability:{available:true}});
-  assert.match(html, /HTTPS/);
+  assert.match(html, /页面来源不可用/);
   assert(!html.includes('<form'));
   assert(!html.includes('name="secret"'));
 });

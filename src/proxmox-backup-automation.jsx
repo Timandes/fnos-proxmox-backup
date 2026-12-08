@@ -46,7 +46,7 @@ export function ScheduleControls({task, target, capability, disabled = false, se
     <p>错过时间达到 60 秒或任务忙碌时跳过，不补跑；重启不追补。停服会中断正在执行的操作，请检查运行记录后手动重试。</p>
     <p>定时仅使用明确授权的最小权限专用 Token，并在每次运行时复核管理员权限、共享路径和任务作用域。
       手动操作的密码与 Token 不会被复用或保存为定时凭据。</p>
-    {!secure && <p role="alert">定时配置需要可信的 HTTPS 浏览器标签页。</p>}
+    {!secure && <p role="alert">当前页面来源不可用，请从飞牛桌面重新打开应用。</p>}
     {!capability && <p role="status">正在核验安全凭据服务与权限…</p>}
     {capability && capability.available !== true && <p role="status">安全凭据服务或权限核验不可用，定时执行保持关闭。</p>}
     {schedule.enabled ? <>

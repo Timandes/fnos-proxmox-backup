@@ -124,7 +124,7 @@ test('requires admin, same-origin browser POST and validated explicitly scoped f
   assert.equal((await probe(http, input, sameOrigin)).status, 401);
   assert.equal((await probe(http, input, [...admin, ...sameOrigin.slice(0, 2)])).status, 403);
   assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'same-origin' ? 'same-site' : v)])).status, 403);
-  assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'https://nas.example.com' ? 'http://nas.example.com' : v)])).status, 403);
+  assert.equal((await probe(http, input, [...admin, ...sameOrigin.map(v => v === 'https://nas.example.com' ? 'null' : v)])).status, 403);
   for (const fields of [{namespace: 'x//y'}, {host: 'https://backup.example.com'}, {port: 65536}, {datastore: '--x'}, {tokenId: 'root@pam'}, {secret: 'x\ny'}, {fingerprint: '01'}]) {
     assert.deepEqual(JSON.parse((await probe(http, {...input, ...fields})).body), {error: 'invalid_connection'});
   }

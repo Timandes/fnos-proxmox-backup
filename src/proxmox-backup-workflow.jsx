@@ -235,7 +235,7 @@ export function ManualWorkflow({secure}) {
       {shares.length ? <ul>{shares.map(share => <li key={share.id}>{share.label}（{share.readable ? '可读' : '不可读'} · {share.writable ? '可写' : '不可写'}）</li>)}</ul>
         : !loading && <p>暂无可用共享；请检查应用共享授权和管理员目录权限。</p>}
     </div>
-    {!secure && <p role="alert">手动备份与恢复操作需要可信的 HTTPS 浏览器标签页。当前仅可查看任务元数据。</p>}
+    {!secure && <p role="alert">当前页面来源不可用，请从飞牛桌面重新打开应用。当前仅可查看任务元数据。</p>}
     {secure && <CreateTask shares={shares} disabled={disabled || !shares.some(share => share.readable)} onCreate={createTask} />}
     <div className="pb-task-workspace">
       <h3>任务与运行记录</h3>

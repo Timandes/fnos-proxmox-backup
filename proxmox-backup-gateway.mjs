@@ -4,6 +4,7 @@ import {createShareProvider} from './proxmox-backup-shares.mjs';
 import {execFile} from 'node:child_process';
 import {isAbsolute, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 
 const PB_PREFIX = '/app/proxmox-backup';
 const PB_CLI_PATH = '/var/apps/cn.timandes.fnos.pbs-cli/target/bin/proxmox-backup-client';
@@ -13,6 +14,9 @@ const PB_DIST = fileURLToPath(new URL('./dist-fnos', import.meta.url));
 function singleHeader(req, name) {
   const values = req.headersDistinct[name];
   return values?.length === 1 ? values[0] : undefined;
+}
+function managementOrigin(value){
+  try{const origin=new URL(value);return ['http:','https:'].includes(origin.protocol)&&origin.origin===value;}catch{return false;}
 }
 
 function requireAdmin(req, res, next) {
@@ -61,10 +65,14 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   app.disable('x-powered-by');
   app.enable('case sensitive routing');
   app.enable('strict routing');
+  const csrfKey=randomBytes(32);
+  const csrfFor=req=>createHmac('sha256',csrfKey).update(singleHeader(req,'x-trim-userid')).digest();
+  const validCsrf=req=>{const token=singleHeader(req,'x-pb-csrf');return typeof token==='string'&&/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(token,'hex'),csrfFor(req));};
 
   app.use(PB_PREFIX, requireAdmin);
   app.get(PB_PREFIX, (_req, res) => res.redirect(308, PB_PREFIX + '/'));
-  app.get(PB_PREFIX + '/api/status', async (_req, res) => {
+  app.get(PB_PREFIX + '/api/status', async (req, res) => {
+    res.set('X-PB-CSRF',csrfFor(req).toString('hex'));
     res.json({cli: await localVersion(cliPath, timeout)});
   });
   const workflow = createWorkflow({cliPath, stateDir, tempDir, shares, timeout: operationTimeout,credentials,clock,authorizeScheduled,
@@ -95,7 +103,12 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
   };
   const json = [
     (req,res,next) => {
-      if(singleHeader(req,'sec-fetch-site')!=='same-origin'||!/^https:\/\/[^/?#\s]+$/.test(singleHeader(req,'origin')??''))return res.status(403).json({error:'same_origin_required'});
+      // Fetch Metadata is normally absent on non-localhost HTTP. Such pages
+      // prove same-origin access with the user/process token from status.
+      const metadata=req.headersDistinct['sec-fetch-site'],token=req.headersDistinct['x-pb-csrf'],csrfValid=validCsrf(req);
+      if(!managementOrigin(singleHeader(req,'origin'))||
+        (metadata&&singleHeader(req,'sec-fetch-site')!=='same-origin')||
+        (token&&!csrfValid)||(!metadata&&!csrfValid))return res.status(403).json({error:'same_origin_required'});
       if(!req.is('application/json'))return res.status(415).json({error:'json_required'});
       next();
     }, express.json({limit:'4kb',inflate:false}),

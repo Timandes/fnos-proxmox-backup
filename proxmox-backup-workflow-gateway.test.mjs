@@ -19,12 +19,12 @@ async function fixture(t){
   const server=createServer(app);server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(stateDir,{recursive:true,force:true});});
   return {stateDir,targetId:target.id,call:(path,method='GET',body,headers=admin)=>new Promise((resolve,reject)=>{
-    const req=request({host:'127.0.0.1',port:server.address().port,path:base+path,method,headers},res=>{
-      const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(chunks).toString()}));
+    const req=request({host:'127.0.0.1',port:server.address().port,path:base+path,method,headers:Object.fromEntries(Object.entries(headers).filter(([,value])=>value!==undefined))},res=>{
+      const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks).toString()}));
     });req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));
   })};
 }
-test('workflow API is administrator-only, HTTPS same-origin JSON and hides system share paths',async(t)=>{
+test('workflow API is administrator-only, same-origin JSON and hides system share paths',async(t)=>{
   const {call,stateDir,targetId}=await fixture(t);
   assert.equal((await call('/shares','GET',undefined,{})).status,401);
   assert.equal((await call('/shares','GET',undefined,{...admin,'x-trim-isadmin':'false'})).status,403);
@@ -38,6 +38,37 @@ test('workflow API is administrator-only, HTTPS same-origin JSON and hides syste
   assert.equal(rejected.status,403);assert.deepEqual(JSON.parse(rejected.body),{error:'authorization_required'});
   assert(!(await Promise.resolve(JSON.stringify(JSON.parse((await call('/tasks')).body)))).includes('private-secret'));
 });
+test('HTTP management accepts same-origin JSON without requiring HTTPS',async t=>{
+ const {call,targetId}=await fixture(t);
+ const made=await call('/tasks','POST',{name:'HTTP task',shareId:'share-test',source:'',targetId},{...admin,...origin,origin:'http://desktop.example.test:5666'});
+ assert.equal(made.status,201);assert.match(JSON.parse(made.body).task.expectedRevision,/^[a-f0-9]{64}$/);
+});
+test('HTTP without Fetch Metadata uses a user and process bound CSRF token and rejects unsafe requests',async t=>{
+ const {call,targetId}=await fixture(t),other=await fixture(t);
+ const status=await call('/status'),token=status.headers['x-pb-csrf'];assert.equal(typeof token,'string');assert.match(token,/^[a-f0-9]{64}$/);
+ assert.equal(status.headers['cache-control'],'no-store');
+ const headers={...admin,origin:'http://desktop.example.test:5666','content-type':'application/json','x-pb-csrf':token};
+ const body={name:'HTTP task',shareId:'share-test',source:'',targetId};
+ assert.equal((await call('/tasks','POST',body,{...headers,'x-pb-csrf':undefined})).status,403);
+ for(const patch of [
+  {'x-pb-csrf':'0'.repeat(64)},{'x-pb-csrf':[token,token]},
+  {origin:undefined},{origin:'null'},{origin:'file://desktop.example.test'},
+  {origin:'http://desktop.example.test/path'},{origin:'http://user@desktop.example.test'},
+  {origin:[headers.origin,headers.origin]},
+  {'sec-fetch-site':'cross-site'},{'sec-fetch-site':'same-site'},{'sec-fetch-site':['same-origin','same-origin']},
+  {'x-trim-userid':'1001'},{'x-trim-isadmin':'false'},
+ ])assert.equal((await call('/tasks','POST',body,{...headers,...patch})).status,403);
+ assert.equal((await call('/tasks','POST',body,{...headers,'content-type':'text/plain'})).status,415);
+ // Target creation has no share ACL that could mask a broken user binding.
+ assert.equal((await call('/targets','POST',{name:'Must stay absent',...connection,secret:'synthetic-only'},{...headers,'x-trim-userid':'1001'})).status,403);
+ assert.equal((await other.call('/tasks','POST',body,headers)).status,403);
+ assert.equal((await call('/tasks','POST',body,headers)).status,201);
+ const created=JSON.parse((await call('/tasks')).body).tasks[0];
+ assert.equal((await call('/tasks/'+created.id,'POST',{...body,name:'Edited over HTTP',expectedRevision:created.expectedRevision},headers)).status,200);
+ assert.equal((await call('/tasks/'+created.id+'/delete','POST',{expectedRevision:created.expectedRevision},headers)).status,409);
+ const fresh=JSON.parse((await call('/tasks')).body).tasks[0];
+ assert.equal((await call('/tasks/'+fresh.id+'/delete','POST',{expectedRevision:fresh.expectedRevision},headers)).status,200);
+});
 test('old browser clients without a task configuration precondition cannot submit secrets or overwrite tasks',async t=>{
   const {call,targetId}=await fixture(t);const metadata={name:'Guarded',shareId:'share-test',source:'',targetId};
   const created=JSON.parse((await call('/tasks','POST',metadata,{...admin,...origin})).body).task;
@@ -48,7 +79,7 @@ test('old browser clients without a task configuration precondition cannot submi
   assert.deepEqual(JSON.parse((await call('/tasks')).body).tasks,[created]);
 });
 
-test('editing saved tasks requires administrator HTTPS JSON and rejects scope or credential injection',async(t)=>{
+test('editing saved tasks requires administrator same-origin JSON and rejects scope or credential injection',async(t)=>{
   const {call,stateDir,targetId}=await fixture(t);
   const task={name:'Saved task',shareId:'share-test',source:'folder',targetId};
   const created=await call('/tasks','POST',task,{...admin,...origin});
@@ -57,7 +88,7 @@ test('editing saved tasks requires administrator HTTPS JSON and rejects scope or
   assert.equal((await call(path,'POST',task,{...admin,...origin,'x-trim-isadmin':'false'})).status,403);
   assert.equal((await call(path,'POST',task,admin)).status,403);
   assert.equal((await call(path,'POST',task,{...admin,...origin,'sec-fetch-site':'cross-site'})).status,403);
-  assert.equal((await call(path,'POST',task,{...admin,...origin,origin:'http://nas.example.com'})).status,403);
+  assert.equal((await call(path,'POST',task,{...admin,...origin,origin:'null'})).status,403);
   assert.equal((await call(path,'POST',task,{...admin,...origin,'content-type':'text/plain'})).status,415);
   const saved=await call(path,'POST',{...task,name:'Edited task',expectedRevision:await taskPrecondition(JSON.parse(created.body).task)},{...admin,...origin});
   assert.equal(saved.status,200);assert.equal(JSON.parse(saved.body).task.id,id);
