@@ -8,7 +8,7 @@
 
 升级单向迁移旧 JSON，归并相同目标，保留任务/备份组/历史身份；旧版本没有保存手动秘密，迁移后需在目标中配置一次。失败不部分导入、不重置坏库；私有旧文件保留作迁移备份，不再回读。不要降级后继续写旧 JSON。
 
-卸载必须在向导明确确认，清除应用专属 var/etc/home/tmp 中的配置、目标凭据、任务、记录、日志、缓存和内部暂存；取消卸载不清理，升级保留数据。用户源文件、恢复至共享的新目录、PBS 数据均保留。停止服务或清理失败会报错，拒绝假装完成。真实 fnOS 卸载向导尚需另行授权的设备验收。
+卸载必须在向导明确确认，清除应用专属 var/etc/home/tmp 中的配置、目标凭据、任务、记录、日志、缓存和内部暂存；取消卸载不清理，升级保留数据。用户源文件、恢复至共享的新目录、PBS 数据均保留。停止服务或清理失败会报错，拒绝假装完成。0.3.1 已通过真实 fnOS 卸载取消/清除及同包重装空状态验收，源文件、恢复文件与 PBS 快照保持。
 
 文件操作只支持 Linux，并逐次检查飞牛共享授权及当前管理员 ACL。备份输入与恢复发布上限为 64 MiB / 4096 项，拒绝越界、链接和特殊文件。恢复只允许同文件系统中尚不存在的新目录，经 `RENAME_NOREPLACE` 原子发布，不覆盖；暂存监测不是硬磁盘配额。使用 TLS，系统 CA 或独立核对的 SHA-256 指纹，无跳过验证选项；当前未启用客户端备份加密。连接测试只证明能查询指定命名空间，不代表有写入/恢复权限。
 
@@ -42,6 +42,6 @@ PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
 ./scripts/build-proxmox-backup-fpk.sh /absolute/path/fnpack ./out
 ```
 
-构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。本轮不签名、发布或自动安装真实设备。
+构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。构建流程不签名、发布或自动部署；0.3.1 的同一测试包已另获授权完成真实设备验收。
 
-[当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.0 分层验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
+[当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。

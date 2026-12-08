@@ -1,9 +1,11 @@
 # Proxmox Backup：v0.1 规格
 
-历史规格（0.1–0.2）：当前 0.3.0 的目标引用、SQLite 明文凭据、删除与卸载行为以 [已确认生命周期设计](superpowers/specs/2026-12-07-target-lifecycle-design.md) 为准；本页原阶段边界仅保留作历史记录。
+历史规格（0.1–0.2）：当前 0.3.1 的目标引用、SQLite 明文凭据、删除与卸载行为以 [已确认生命周期设计](superpowers/specs/2026-12-07-target-lifecycle-design.md) 为准；本页原阶段边界仅保留作历史记录。
 
 
-当前界面候选为 0.2.1，采用已确认的任务工作区布局与按需面板，验收见 [界面重设计](ui-redesign-acceptance.md)。执行能力沿用 0.2.0；此前整体候选 0.2.0：源码、Linux、浏览器、官方 FPK 与实际解包验收通过；生产安全凭据/权限适配尚缺，安装包定时保持不可用。详见 [首版整体验收与阻塞](first-version-integrated-acceptance.md)。
+当前 0.3.1 已通过真实手动备份/快照/新目录恢复、目标与删除关系、卸载清除/重装空状态验收，见 [分层验收](0.3.0-target-lifecycle-acceptance.md)。生产定时仍不可用。
+
+历史界面候选 0.2.1，采用已确认的任务工作区布局与按需面板，验收见 [界面重设计](ui-redesign-acceptance.md)。执行能力沿用 0.2.0；此前整体候选 0.2.0：源码、Linux、浏览器、官方 FPK 与实际解包验收通过；生产安全凭据/权限适配尚缺，安装包定时保持不可用。详见 [首版整体验收与阻塞](first-version-integrated-acceptance.md)。
 
 状态：0.1.5 已修复正式网关 umask 导致的临时目录权限问题，并在 示例 NAS 的飞牛 HTTPS 桌面通过现有 API Token 验证 CLI 4.0.11 对 示例 PBS `example` 根命名空间的只读连接，HTTP 200 / connected；Socket 保持 0600。连接测试还支持用户密码认证，其完整验收另行执行。[界面原型](../design/proxmox-backup-mockup.svg)。GUI 与 [CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli) 独立构建、独立升级。CLI 签名包已经过维护者真机验证并提交飞牛审核；审核和商店自动依赖安装尚未验证。
 
