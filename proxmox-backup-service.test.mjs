@@ -30,3 +30,30 @@ test('actual package service entry starts, reports and stops the installed paylo
   await fs.rm(join(f.data,'proxmox-backup.pid'));const stop=call('stop');assert.equal(stop.status,0,stop.stderr);assert.equal(call('status').status,3);
  }finally{if(pid)try{process.kill(pid,'SIGTERM');}catch(e){if(e.code!=='ESRCH')throw e;}}
 });
+
+test('upgrade starts with an owner-only executable legacy log and hardens legacy PID permissions',linux,async t=>{
+ const f=await fixture(t),entry=join(f.target,'server/proxmox-backup-gateway.mjs'),log=join(f.data,'proxmox-backup.log'),pidfile=join(f.data,'proxmox-backup.pid');
+ await fs.writeFile(entry,`import {createServer} from 'node:http';process.umask(0o177);const server=createServer();server.listen(process.env.TRIM_APPDEST+'/proxmox-backup.sock');process.once('SIGTERM',()=>server.close());`);
+ await fs.writeFile(log,'legacy log sentinel\n',{mode:0o700});await fs.chmod(log,0o700);
+ const {serviceCommand}=await import('./proxmox-backup-service.mjs');let pid;
+ try{
+  assert.equal(await serviceCommand({action:'start',env:f.env}),0);pid=Number(await fs.readFile(pidfile,'utf8'));
+  assert.equal((await fs.stat(log)).mode&0o7777,0o600);assert.equal(await fs.readFile(log,'utf8'),'legacy log sentinel\n');
+  assert.equal((await fs.stat(join(f.target,'proxmox-backup.sock'))).mode&0o7777,0o600);
+  await fs.chmod(pidfile,0o700);assert.equal(await serviceCommand({action:'status',env:f.env}),0);assert.equal((await fs.stat(pidfile)).mode&0o7777,0o600);
+  assert.equal(await serviceCommand({action:'stop',env:f.env}),0);
+ }finally{if(pid)try{process.kill(pid,'SIGTERM');}catch(e){if(e.code!=='ESRCH')throw e;}}
+});
+
+test('upgrade rejects linked or group-readable legacy logs without changing their data or permissions',linux,async t=>{
+ const {serviceCommand}=await import('./proxmox-backup-service.mjs');
+ for(const kind of ['symlink','hardlink','group-readable']){
+  const f=await fixture(t),outside=join(f.dir,'sentinel'),log=join(f.data,'proxmox-backup.log');
+  await fs.writeFile(outside,'preserve',{mode:0o700});await fs.chmod(outside,0o700);
+  if(kind==='symlink')await fs.symlink(outside,log);else if(kind==='hardlink')await fs.link(outside,log);else{await fs.writeFile(log,'preserve',{mode:0o740});await fs.chmod(log,0o740);}
+  await assert.rejects(serviceCommand({action:'start',env:f.env}));
+  assert.equal(await fs.readFile(outside,'utf8'),'preserve');assert.equal((await fs.stat(outside)).mode&0o7777,0o700);
+  if(kind==='group-readable')assert.equal((await fs.stat(log)).mode&0o7777,0o740);
+  await assert.rejects(fs.stat(join(f.data,'proxmox-backup.pid')),{code:'ENOENT'});
+ }
+});

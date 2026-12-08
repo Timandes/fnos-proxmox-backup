@@ -7,7 +7,14 @@ import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 const fail=()=>{throw Object.assign(new Error('service_unavailable'),{code:'service_unavailable'});};
 const privateFile=s=>s.isFile()&&s.uid===process.getuid()&&s.nlink===1&&(s.mode&0o7777)===0o600;
-async function openPrivate(file,flags){const h=await fs.open(file,flags|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);if(!privateFile(await h.stat())){await h.close();fail();}return h;}
+async function openPrivate(file,flags,legacyOwnerExecutable=false){
+ const h=await fs.open(file,flags|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);
+ try{
+  const st=await h.stat();
+  if(legacyOwnerExecutable&&st.isFile()&&st.uid===process.getuid()&&st.nlink===1&&(st.mode&0o7777)===0o700)await h.chmod(0o600);
+  if(!privateFile(await h.stat()))fail();return h;
+ }catch(e){await h.close();throw e;}
+}
 export async function serviceCommand({action,env,timeout=6000}){
  if(process.platform!=='linux'||process.getuid()===0||!['start','stop','status'].includes(action))fail();
  for(const key of ['TRIM_APPDEST','TRIM_PKGVAR'])if(typeof env[key]!=='string'||!isAbsolute(env[key])||normalize(env[key])!==env[key]||env[key]==='/')fail();
@@ -23,7 +30,7 @@ export async function serviceCommand({action,env,timeout=6000}){
   db=new DatabaseSync(file);const after=await fs.lstat(file);if(!privateFile(after)||after.ino!==identity.ino||after.dev!==identity.dev)fail();
   db.exec('PRAGMA busy_timeout=15000; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS control(id INTEGER); BEGIN EXCLUSIVE;');
   const pidfile=join(pinned,'proxmox-backup.pid'),logfile=join(pinned,'proxmox-backup.log');
-  const saved=await fs.lstat(pidfile).catch(e=>{if(e.code!=='ENOENT')throw e;});if(saved){const h=await openPrivate(pidfile,constants.O_RDONLY);try{if((await h.stat()).size>16||!/^\d+\n?$/.test(await h.readFile('utf8')))fail();}finally{await h.close();}}
+  const saved=await fs.lstat(pidfile).catch(e=>{if(e.code!=='ENOENT')throw e;});if(saved){const h=await openPrivate(pidfile,constants.O_RDONLY,true);try{if((await h.stat()).size>16||!/^\d+\n?$/.test(await h.readFile('utf8')))fail();}finally{await h.close();}}
   async function processes(){
    const result={gateways:[],clients:[]};
    for(const name of await fs.readdir('/proc')){
@@ -46,7 +53,7 @@ export async function serviceCommand({action,env,timeout=6000}){
   }
   if(running.gateways.length){if(running.gateways.length===1&&await socketReady())return 0;fail();}
   if(await fs.lstat(socket).catch(e=>{if(e.code!=='ENOENT')throw e;}))fail();
-  const log=await openPrivate(logfile,constants.O_WRONLY|constants.O_CREAT|constants.O_APPEND);let child,error;
+  const log=await openPrivate(logfile,constants.O_WRONLY|constants.O_CREAT|constants.O_APPEND,true);let child,error;
   try{child=spawn(process.execPath,[entry],{env,stdio:['ignore',log.fd,log.fd]});child.once('error',()=>{error=true;});}finally{await log.close();}
   try{
    if(saved)await fs.unlink(pidfile);const h=await openPrivate(pidfile,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL);try{await h.writeFile(String(child.pid)+'\n');await h.sync();}finally{await h.close();}
