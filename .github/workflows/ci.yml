@@ -38,10 +38,12 @@ jobs:
         run: |
           npm ci --prefix scripts/browser-tools --ignore-scripts
           scripts/browser-tools/node_modules/.bin/playwright install --with-deps chromium
-      - name: Built HTTPS UI and synthetic file roundtrip
+      - name: Built HTTP and HTTPS UI with synthetic file roundtrip
         env:
           PB_PLAYWRIGHT_MODULE: ${{ github.workspace }}/scripts/browser-tools/node_modules/playwright
-        run: node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE"
+        run: |
+          node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE"
+          node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE" --http
       - name: Verify official isolated Linux fnpack
         if: github.event_name == 'workflow_dispatch' && matrix.node == '22'
         env:

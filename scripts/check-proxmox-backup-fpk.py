@@ -73,7 +73,7 @@ def read(archive, name):
 with tarfile.open(args.package, "r:*") as package:
     validate(package)
     manifest = dict(tuple(part.strip() for part in line.split("=", 1)) for line in read(package, "manifest").decode().splitlines() if "=" in line)
-    assert manifest["version"] == "0.3.1"
+    assert manifest["version"] == "0.3.2"
     assert manifest["appname"] == "proxmox-backup"
     assert manifest["display_name"] == "Proxmox Backup"
     assert manifest["platform"] == "x86"

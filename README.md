@@ -2,7 +2,7 @@
 
 飞牛 fnOS 上的第三方 PBS 图形界面，并非飞牛或 Proxmox 官方产品。使用 Node.js 22.13+ 内置 SQLite、Express、React/Vite，依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发客户端。包名 `proxmox-backup`，网关前缀 `/app/proxmox-backup`，原创代码采用 [Apache-2.0](LICENSE)。
 
-0.3.1 候选版采用已确认原 demo 布局：左侧导航、中央列表、按操作展开的右侧面板，首页默认收起。管理员先创建备份目标并保存凭据，再创建仅引用该目标的任务。测试连接、手动备份、快照查询和新目录恢复直接复用目标凭据。目标有任务引用时禁止删除；删除任务级联删除其运行记录；可单独删除运行记录并重算最近结果。以上删除均不影响用户文件或 PBS 备份。
+0.3.2 候选版采用已确认原 demo 布局：左侧导航、中央列表、按操作展开的右侧面板，首页默认收起。管理员先创建备份目标并保存凭据，再创建仅引用该目标的任务。测试连接、手动备份、快照查询和新目录恢复直接复用目标凭据。目标有任务引用时禁止删除；删除任务级联删除其运行记录；可单独删除运行记录并重算最近结果。以上删除均不影响用户文件或 PBS 备份。
 
 凭据以**明文**保存在应用账户私有 SQLite 中，目录 `0700`、数据库及 journal `0600`；不是加密，不防御 root、应用账户被攻破或离线读取。API 不回显秘密，编辑可保留或显式更换凭据。秘密通过 FD 3 传给固定 CLI，不进入 argv、日志、任务字段或浏览器持久存储。无新增 root 权限、主密钥或解锁流程。多个管理员共享本应用数据。
 
@@ -25,7 +25,7 @@ npm test
 npm start
 ```
 
-本地 HTTP 4173 仅展示只读预览，不调用 CLI 或 PBS。正式交互需可信 HTTPS 飞牛管理员入口。配置浏览器验收只使用本机合成服务：
+本地 HTTP 4173 仅展示只读预览，不调用 CLI 或 PBS。正式交互支持 HTTP/HTTPS 飞牛管理员入口；HTTP 的浏览器到 NAS 链路不加密，NAS 到 PBS 仍验证 TLS。配置浏览器验收只使用本机合成服务：
 
 ```sh
 npm ci --prefix scripts/browser-tools
@@ -34,7 +34,7 @@ PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
   node scripts/check-proxmox-backup-workflow-browser.mjs "$PWD" --configuration-only
 ```
 
-隔离 Linux 上去掉 `--configuration-only`，运行目标保存、任务引用、备份→快照→恢复、逐文件 SHA-256、失败和删除关系验收。Linux push CI 覆盖 Node `22.13.0` 与最新 `22`。开发工具不进入 FPK。
+隔离 Linux 上去掉 `--configuration-only`，运行目标保存、任务引用、备份→快照→恢复、逐文件 SHA-256、失败和删除关系验收；增加 `--http` 验证非 localhost 的普通 HTTP，默认同时保留 HTTPS 回归。Linux push CI 覆盖 Node `22.13.0` 与最新 `22`。开发工具不进入 FPK。
 
 使用 Linux x86-64、Node 22、C 编译器、Python 3 和官方 fnpack 构建未签名测试包：
 
@@ -44,4 +44,4 @@ PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
 
 构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。构建流程不签名、发布或自动部署；0.3.1 的同一测试包已另获授权完成真实设备验收。
 
-[当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
+[HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。

@@ -31,4 +31,5 @@ done
   node --test "${PB_TESTS[@]}"
 )
 node "$PB_ROOT/scripts/check-proxmox-backup-workflow-browser.mjs" "$PB_SERVER"
+node "$PB_ROOT/scripts/check-proxmox-backup-workflow-browser.mjs" "$PB_SERVER" --http
 printf '%s\n' 'Extracted FPK backend and browser acceptance OK'

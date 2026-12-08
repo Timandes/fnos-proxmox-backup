@@ -29,7 +29,7 @@
 
 **Files:** Gateway and gateway tests; current app, diagnostics and workflow API; UI tests; browser runner.
 
-**Interfaces:** status includes csrfToken; X-PB-CSRF is the metadata-free write proof. Existing secure prop denotes a valid non-opaque management origin. Task expectedRevision comes from the server.
+**Interfaces:** status returns the X-PB-CSRF response header; X-PB-CSRF is the metadata-free write proof. Existing secure prop denotes a valid non-opaque management origin. Task expectedRevision comes from the server.
 
 - [x] RED: Gateway tests create/edit/delete over HTTP without Fetch Metadata using a status token; wrong/missing/duplicate token, other UID/process, bad Origin, cross-site and non-JSON remain rejected.
 - [x] RED: Built non-localhost HTTP configuration browser enables target/task operations with no subtle crypto and no Fetch Metadata.
