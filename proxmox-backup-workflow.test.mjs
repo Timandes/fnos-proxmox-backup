@@ -8,6 +8,7 @@ import {createHash} from 'node:crypto';
 import {fixture} from './test-fixtures/workflow.mjs';
 import {createTask,updateTask,publicState,seedRun,appRows,alterTasks} from './test-fixtures/state.mjs';
 import {createWorkflow} from './proxmox-backup-workflow.mjs';
+import fsDefault from 'node:fs/promises';
 
 const connection = {host:'backup.example.com',port:8007,datastore:'example',namespace:'test',authMethod:'token',tokenId:'tester@pbs!gui',fingerprint:'AB:'.repeat(31)+'CD'};
 const secret = 'synthetic-one-operation-secret';
@@ -247,14 +248,47 @@ test('concurrent operations are rejected and an aborted operation is never recor
   assert.equal((await f.workflow.list())[0].state,'interrupted');
 });
 
-test('oversized CLI restore staging is terminated and never published to a share',linux,async(t)=>{
+test('CLI restore larger than 64 MiB completes and publishes safely',linux,async(t)=>{
   const f=await fixture(t);
   await writeFile(join(f.root,'alpha'),'alpha');
   const task=await createTask(f.workflow,{name:'Synthetic',shareId:'share-test',source:'',connection});
   await f.workflow.backup(1000,task.id,{});
   const snapshots=await f.workflow.snapshots(1000,task.id,{});
   await writeFile(join(f.store,'oversize-restore'),'1');
-  await assert.rejects(f.workflow.restore(1000,task.id,{snapshot:snapshots[0].snapshot,archive:'data.pxar',shareId:'share-test',destination:'oversize'}),{code:'size_limit'});
-  await assert.rejects(access(join(f.root,'oversize')),{code:'ENOENT'});
-  await assert.rejects(access(join(f.store,'oversize-completed')),{code:'ENOENT'});
+  await f.workflow.restore(1000,task.id,{snapshot:snapshots[0].snapshot,archive:'data.pxar',shareId:'share-test',destination:'oversize'});
+  const {stat}=await import('node:fs/promises');assert.equal((await stat(join(f.root,'oversize/oversize'))).size,67108865);
+  await access(join(f.store,'oversize-completed'));
+});
+
+test('CLI restore is stopped on exhausted staging space and records a redacted failure',linux,async t=>{
+ const f=await fixture(t);await writeFile(join(f.root,'alpha'),'alpha');
+ const task=await createTask(f.workflow,{name:'Space monitor',shareId:'share-test',source:'',connection});
+ await f.workflow.backup(1000,task.id,{});const snapshots=await f.workflow.snapshots(1000,task.id,{});
+ await writeFile(join(f.store,'oversize-restore'),'1');
+ const original=fsDefault.statfs;
+ t.mock.method(fsDefault,'statfs',async(p,o)=>{
+  const info=await original(p,o);
+  const used=await fsDefault.stat(join(p,'payload/oversize')).catch(()=>({size:0}));
+  return used.size>0?{...info,bavail:0n}:info;
+ });
+ await assert.rejects(f.workflow.restore(1000,task.id,{snapshot:snapshots[0].snapshot,archive:'data.pxar',shareId:'share-test',destination:'no-space'}),{code:'insufficient_space',status:507});
+ await assert.rejects(access(join(f.root,'no-space')),{code:'ENOENT'});
+ await assert.rejects(access(join(f.store,'oversize-completed')),{code:'ENOENT'});
+ assert.deepEqual((await fsDefault.readdir(f.stateDir)).filter(n=>n.startsWith('pb-work-')),[]);
+ const runs=await f.workflow.runs(task.id);assert.equal(runs[0].detail,'insufficient_space');assert(!JSON.stringify(runs).includes(secret));
+});
+
+test('cancelling after large source copying begins promptly cleans staging and records interruption',linux,async t=>{
+ const f=await fixture(t),controller=new AbortController();await writeFile(join(f.root,'large'),Buffer.alloc(3*1024*1024,7));
+ const task=await createTask(f.workflow,{name:'Cancel copy',shareId:'share-test',source:'',connection}),original=fsDefault.statfs;
+ let afterCancelChecks=0;
+ t.mock.method(fsDefault,'statfs',async(p,o)=>{
+  const info=await original(p,o),written=await fsDefault.stat(join(p,'large')).catch(()=>({size:0}));
+  if(written.size>0){if(controller.signal.aborted)afterCancelChecks++;controller.abort();}return info;
+ });
+ await assert.rejects(f.workflow.backup(1000,task.id,{},controller.signal),{code:'operation_interrupted'});
+ assert.equal(afterCancelChecks,0,'copying must stop at the next chunk, before another space-check budget');
+ assert.equal((await f.workflow.runs(task.id))[0].state,'interrupted');
+ assert.deepEqual((await fsDefault.readdir(f.stateDir)).filter(n=>n.startsWith('pb-work-')),[]);
+ await assert.rejects(access(join(f.store,'snapshot.json')),{code:'ENOENT'});
 });

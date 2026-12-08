@@ -19,6 +19,7 @@ static int rename_new(int source_fd, const char *source, const char *target) {
     if (syscall(SYS_renameat2, source_fd, source, 5, target, RENAME_NOREPLACE) == 0) return 0;
     if (errno == EEXIST || errno == ENOTEMPTY) return 17;
     if (errno == EXDEV) return 18;
+    if (errno == ENOSPC || errno == EDQUOT) return 28;
     return 1;
 }
 
@@ -27,7 +28,7 @@ static int session(const char *payload, const char *target, const struct stat *t
      * shared parent. Never chmod or recursively remove a shared entry. */
     const char *name = ".proxmox-backup-restore";
     umask(0077);
-    if (mkdirat(5, name, 0700) != 0 && errno != EEXIST) return 1;
+    if (mkdirat(5, name, 0700) != 0 && errno != EEXIST) return errno == ENOSPC || errno == EDQUOT ? 28 : 1;
     int fd = openat(5, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat workspace;
     if (fd < 0) return 20;

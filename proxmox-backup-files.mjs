@@ -5,9 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
+import { ensureSpace } from './proxmox-backup-space.mjs';
 
-const MAX_BYTES = 64 * 1024 * 1024;
-const MAX_ENTRIES = 4096;
 const DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 // Linux UAPI O_PATH is not exposed by Node's fs.constants. Path anchors need
 // traversal permission, not permission to enumerate protected fnOS ancestors.
@@ -15,7 +14,7 @@ const PATH_FLAGS = 0x200000 | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const FILE_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
 const failures = new Map([
   ['invalid_path', 400], ['unsafe_path', 400], ['authorization_required', 403],
-  ['filesystem_denied', 403], ['target_exists', 409], ['size_limit', 413],
+  ['filesystem_denied', 403], ['target_exists', 409], ['insufficient_space', 507],
   ['platform_unsupported', 503], ['cross_filesystem', 409], ['operation_interrupted', 409], ['publication_uncertain', 409],
 ]);
 
@@ -26,6 +25,7 @@ function failure(code) {
 function sanitize(error) {
   if (failures.has(error?.code) && error.message === error.code) return error;
   if (error?.code === 'ELOOP' || error?.code === 'ENOTDIR') return failure('unsafe_path');
+  if (error?.code === 'ENOSPC' || error?.code === 'EDQUOT') return failure('insufficient_space');
   return failure('filesystem_denied');
 }
 
@@ -120,22 +120,24 @@ function checkFile(stat) {
   if (!stat.isFile() || stat.nlink !== 1) throw failure('unsafe_path');
 }
 
-async function copyFile(sourceParent, destinationParent, name, authorize, count) {
+async function copyFile(sourceParent, destinationParent, name, authorize, count, signal) {
   const source = await fs.open(anchored(sourceParent, name), FILE_FLAGS);
   let destination;
   try {
     const initial = await source.stat();
     checkFile(initial);
-    if (initial.size > MAX_BYTES - count.bytes) throw failure('size_limit');
     await authorizeHandle(source, 'read', authorize);
+    await ensureSpace(anchored(destinationParent));
     destination = await fs.open(anchored(destinationParent, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     await destination.chmod(0o600);
     const buffer = Buffer.allocUnsafe(64 * 1024);
+    let remaining=0;
     while (true) {
-      const available = Math.min(buffer.length, MAX_BYTES - count.bytes + 1);
-      const { bytesRead } = await source.read(buffer, 0, available, null);
+      if(signal?.aborted)throw failure('operation_interrupted');
+      const { bytesRead } = await source.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
-      if (bytesRead > MAX_BYTES - count.bytes) throw failure('size_limit');
+      if(remaining<bytesRead){await ensureSpace(anchored(destinationParent),bytesRead);remaining=1024*1024;}
+      remaining-=bytesRead;
       count.bytes += bytesRead;
       let offset = 0;
       while (offset < bytesRead) {
@@ -152,11 +154,14 @@ async function copyFile(sourceParent, destinationParent, name, authorize, count)
   }
 }
 
-async function copyDirectory(source, destination, authorize, count) {
+async function copyDirectory(source, destination, authorize, count, signal) {
+  if(signal?.aborted)throw failure('operation_interrupted');
   await authorizeHandle(source, 'read', authorize);
+  await ensureSpace(anchored(destination));
   const directory = await fs.opendir(anchored(source));
   for await (const entry of directory) {
-    if (++count.entries > MAX_ENTRIES) throw failure('size_limit');
+    count.entries++;
+    await ensureSpace(anchored(destination));
     assertRelative(entry.name);
     // lstat selects a safe open mode; the opened descriptor is independently
     // checked, so replacing an entry between these operations cannot escape.
@@ -166,20 +171,20 @@ async function copyDirectory(source, destination, authorize, count) {
       let childDestination;
       try {
         childDestination = await createDirectory(destination, entry.name);
-        await copyDirectory(childSource, childDestination, authorize, count);
+        await copyDirectory(childSource, childDestination, authorize, count, signal);
       } finally {
         if (childDestination) await childDestination.close();
         await childSource.close();
       }
     } else if (stat.isFile() && stat.nlink === 1) {
-      await copyFile(source, destination, entry.name, authorize, count);
+      await copyFile(source, destination, entry.name, authorize, count, signal);
     } else {
       throw failure('unsafe_path');
     }
   }
 }
 
-export async function stageSource(rootPath, relative, stagePath, authorize) {
+export async function stageSource(rootPath, relative, stagePath, authorize, {signal}={}) {
   let root;
   let source;
   let stage;
@@ -193,7 +198,7 @@ export async function stageSource(rootPath, relative, stagePath, authorize) {
     stage = await openAbsoluteDirectory(stagePath);
     destination = await createDirectory(stage, 'data');
     const count = { files: 0, bytes: 0, entries: 0 };
-    await copyDirectory(source, destination, authorize, count);
+    await copyDirectory(source, destination, authorize, count, signal);
     return { sourcePath: path.join(stagePath, 'data'), files: count.files, bytes: count.bytes };
   } catch (error) {
     throw sanitize(error);
@@ -215,6 +220,7 @@ async function atomicPublish(publishPath, privateParent, sourceName, parent, tar
   });
   if (exitCode === 17) throw failure('target_exists');
   if (exitCode === 18) throw failure('cross_filesystem');
+  if (exitCode === 28) throw failure('insufficient_space');
   if (exitCode !== 0) throw failure('filesystem_denied');
 }
 
@@ -269,22 +275,25 @@ async function publisherSession(publishPath, privateParent, parent, payload, tar
         child.stdin.end('P');
         let response;
         try { response = await line(); } catch { throw failure('publication_uncertain'); }
-        const match = /^result (0|1|17|18)$/.exec(response);
+        const match = /^result (0|1|17|18|28)$/.exec(response);
         if (!match || await exitCode() !== Number(match[1])) throw failure('publication_uncertain');
         if (match[1] === '17') throw failure('target_exists');
         if (match[1] === '18') throw failure('cross_filesystem');
+        if (match[1] === '28') throw failure('insufficient_space');
         if (match[1] !== '0') throw failure('filesystem_denied');
       },
     };
   } catch (error) {
     await stop();
     if (await closed === 20) throw failure('unsafe_path');
+    if (await closed === 28) throw failure('insufficient_space');
     throw error;
   }
 }
 
 export async function publishRestore(rootPath, relative, restoredPath, authorize, {
   publishPath = fileURLToPath(new URL('./bin/pb-publish', import.meta.url)),
+  signal,
 } = {}) {
   let root;
   let parent;
@@ -326,7 +335,8 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
     // workspace names and competing final destinations are never chmodded.
     destination = await createDirectory(publicationParent, cleanName);
     const count = { files: 0, bytes: 0, entries: 0 };
-    await copyDirectory(source, destination, authorize, count);
+    await copyDirectory(source, destination, authorize, count, signal);
+    if(signal?.aborted)throw failure('operation_interrupted');
     await authorizeHandle(parent, 'write', authorize);
     if (session) await session.publish();
     else await atomicPublish(publishPath, privateParent, cleanName, parent, name);

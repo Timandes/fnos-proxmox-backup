@@ -76,10 +76,10 @@ test('workflow blocks invalid-origin forms and explains safe limits', async () =
     const {ManualWorkflow} = await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
     const insecure = renderToStaticMarkup(React.createElement(ManualWorkflow, {secure:false}));
     assert.match(insecure, /页面来源不可用/);
-    assert.match(insecure, /64 MiB/);
-    assert.match(insecure, /4096/);
+    assert(!insecure.includes('64 MiB'));
+    assert(!insecure.includes('4096'));
     assert.match(insecure, /客户端加密/);
-    assert.match(insecure, /备份输入和恢复发布/);
+    assert.match(insecure, /空间不足中止/);
     assert.match(insecure, /不是硬磁盘配额/);
     assert.match(insecure, /原子/);
     assert(!insecure.includes('留下本次创建的部分目录'));

@@ -6,6 +6,37 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fixture,connection,secret,linux} from './test-fixtures/workflow.mjs';
 const targetBody={name:'Saved repository',...connection,secret};
 
+test('optional target and task names use the endpoint and authorized share label on create and edit',async t=>{
+ const f=await fixture(t),w=f.workflow;
+ const {name,...body}=targetBody;
+ let target=await w.createTarget(1000,body);
+ assert.equal(target.name,'backup.example.com:8007');
+ target=await w.updateTarget(1000,target.id,{...body,name:'  ',host:'2001:db8::1',expectedRevision:target.revision});
+ assert.equal(target.name,'[2001:db8::1]:8007');
+ let task=await w.create(1000,{shareId:'share-test',source:'',targetId:target.id});
+ assert.equal(task.name,'备份Synthetic share');
+ task=await w.update(1000,task.id,{name:'  ',shareId:'share-test',source:'',targetId:target.id,expectedRevision:task.expectedRevision});
+ assert.equal(task.name,'备份Synthetic share');
+ f.revoke();
+ await assert.rejects(w.create(1000,{shareId:'share-test',source:'',targetId:target.id}),{code:'authorization_required'});
+ assert.equal((await w.list()).length,1);
+});
+
+test('generated long endpoint names survive persistence and run validation without truncation',async t=>{
+ const f=await fixture(t),w=f.workflow,host='a'.repeat(63)+'.example.com';
+ const target=await w.createTarget(1000,{...targetBody,name:'',host});
+ assert.equal(target.name,host+':8007');
+ const {validateStoredRun}=await import('./proxmox-backup-model.mjs');
+ const {createWorkflow}=await import('./proxmox-backup-workflow.mjs');
+ await w.close();
+ const reopened=createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares});
+ t.after(()=>reopened.close());
+ assert.equal((await reopened.targets())[0].name,host+':8007');
+ for(const name of [null,42,'bad\nname'])await assert.rejects(reopened.createTarget(1000,{...targetBody,name}),{code:'invalid_task'});
+ const row={id:'b9280ffa-47c8-404d-bfac-236d39b74c65',taskId:'17e206be-680c-41fa-9370-60cabff9f104',kind:'backup',trigger:'manual',state:'succeeded',startedAt:'2030-01-01T00:00:00.000Z',finishedAt:'2030-01-01T00:00:01.000Z',targetName:host+':8007'};
+ assert.equal(validateStoredRun(row).targetName,host+':8007');
+});
+
 test('two tasks reference one saved target, reject stale operations and cascade only application records',async t=>{
  const f=await fixture(t),w=f.workflow;
  const target=await w.createTarget(1000,targetBody);

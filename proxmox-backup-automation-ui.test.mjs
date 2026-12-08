@@ -35,6 +35,7 @@ test('available scheduling requires explicit timezone and a transient dedicated 
   assert(!/value="[^"]+"/.test(input('timeZone')));
   assert.match(input('secret'), /type="password"/);
   assert.match(input('secret'), /autoComplete="new-password"/);
+  for(const [,label] of html.matchAll(/<label>(.*?)<\/label>/gs))if(label.includes('required=""'))assert.match(label,/>\*<\/span>/);
   assert(!input('secret').includes('value='));
   for (const detail of ['每天','夏令时','首次','60 秒','忙碌','不补跑','重启','停服']) assert(html.includes(detail));
 });

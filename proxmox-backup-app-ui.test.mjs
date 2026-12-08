@@ -6,6 +6,24 @@ import {createServer} from 'vite';
 
 const subject=await import('./src/proxmox-backup-ui-state.mjs').catch(error=>{if(error.code==='ERR_MODULE_NOT_FOUND')return {};throw error;});
 const saved={id:'one',name:'Documents',shareId:'shared',source:'Projects',state:'idle',targetId:'target',revision:1,targetRevision:1,connection:{host:'backup.example.com',port:8007,datastore:'main',namespace:'',authMethod:'token',tokenId:'backup@pbs!gui',fingerprint:''}};
+test('forms mark required fields while target and task names remain optional and errors link safely',async()=>{
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{
+  const {TargetForm}=await vite.ssrLoadModule('/src/proxmox-backup-targets.jsx');
+  const {TaskWizard,RestoreWizard}=await vite.ssrLoadModule('/src/proxmox-backup-panels.jsx');
+  const {ErrorNotice}=await vite.ssrLoadModule('/src/proxmox-backup-ui.jsx');
+  const render=(Component,props)=>renderToStaticMarkup(React.createElement(Component,props));
+  for(const [Component,props,name] of [[TargetForm,{},'目标名称'],[TaskWizard,{},'任务名称']]){
+   const html=render(Component,props);
+   assert(!html.match(new RegExp('aria-label="'+name+'"[^>]*required')));
+   const labels=[...html.matchAll(/<label>(.*?)<\/(?:label)>/g)];
+   for(const [,label] of labels)if(/\brequired=""/.test(label))assert.match(label,/>\*<\/span>/,'every required field needs a visible mark');
+  }
+  const html=render(ErrorNotice,{code:'certificate_untrusted',server:{host:'backup.example.com',port:8007}});
+  assert.match(html,/href="https:\/\/backup.example.com:8007\/"/);assert.match(html,/target="_blank"/);assert.match(html,/rel="noopener noreferrer"/);
+  assert(!render(ErrorNotice,{code:'cli_failed'}).includes('<a '));
+ }finally{await vite.close();}
+});
 test('normal HTTP production page does not require HTTPS or disable management by protocol',async t=>{
  const previousLocation=globalThis.location,previousWindow=globalThis.window;
  t.after(()=>{if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;if(previousWindow===undefined)delete globalThis.window;else globalThis.window=previousWindow;});

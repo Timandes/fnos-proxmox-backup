@@ -1,6 +1,7 @@
 import {spawnCli} from './proxmox-backup-process.mjs';
 import {randomUUID} from 'node:crypto';
-import {chmod,mkdir,mkdtemp,realpath,rm,lstat,opendir,statfs} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,realpath,rm,lstat,opendir} from 'node:fs/promises';
+import {ensureSpace} from './proxmox-backup-space.mjs';
 import {isAbsolute,join,relative} from 'node:path';
 import {parseConnection,testConnection} from './proxmox-backup-connection.mjs';
 import {assertRelative,stageSource,publishRestore} from './proxmox-backup-files.mjs';
@@ -21,12 +22,10 @@ async function privateDirectory(parent){
   catch(error){await rm(path,{recursive:true,force:true});throw error;}
 }
 
-async function checkRestoreSize(path){
-  let bytes=0,entries=0;
+async function checkRestoredTree(path){
   async function visit(path){
     const stat=await lstat(path);
     if(stat.isSymbolicLink()||!stat.isDirectory()&&(!stat.isFile()||stat.nlink!==1))fail('unsafe_path');
-    if(++entries>4097||(bytes+=stat.isFile()?stat.size:0)>64*1024*1024)fail('size_limit',413);
     if(stat.isDirectory())for await(const entry of await opendir(path))await visit(join(path,entry.name));
   }
   try{await visit(path);}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -49,7 +48,7 @@ async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPat
       const deadline=setTimeout(()=>stop('cli_timeout'),timeout);
       let checking;
       const monitor=monitorPath&&setInterval(()=>{
-        if(!checking)checking=checkRestoreSize(monitorPath).catch(error=>stop(safeErrors.has(error.code)?error.code:'cli_failed')).finally(()=>{checking=undefined;});
+        if(!checking)checking=ensureSpace(cwd).catch(error=>stop(safeErrors.has(error.code)?error.code:'cli_failed')).finally(()=>{checking=undefined;});
       },25);
       child.once('error',()=>{code??='cli_failed';});
       child.stdout.on('data',data=>{bytes+=data.length;if(bytes>4*1024*1024)stop('size_limit');else if(json)chunks.push(data);});
@@ -59,10 +58,10 @@ async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPat
       child.once('close',async exit=>{
         clearTimeout(deadline);clearInterval(monitor);signal?.removeEventListener('abort',abort);
         await checking;
-        if(!code&&exit===0&&monitorPath)try{await checkRestoreSize(monitorPath);}catch(error){code=safeErrors.has(error.code)?error.code:'cli_failed';}
+        if(!code&&exit===0&&monitorPath)try{await ensureSpace(cwd);await checkRestoredTree(monitorPath);}catch(error){code=safeErrors.has(error.code)?error.code:'cli_failed';}
         if(!code&&exit!==0)code=classifyCliError(diagnostic);
         diagnostic='';
-        if(code||exit!==0)return reject(Object.assign(new Error(code??'cli_failed'),{code:code??'cli_failed',status:code==='cli_timeout'?504:code==='size_limit'?413:code==='unsafe_path'?400:code==='operation_interrupted'?409:502}));
+        if(code||exit!==0)return reject(Object.assign(new Error(code??'cli_failed'),{code:code??'cli_failed',status:code==='cli_timeout'?504:code==='insufficient_space'?507:code==='size_limit'?413:code==='unsafe_path'?400:code==='operation_interrupted'?409:502}));
         if(!json)return resolve();
         try{const value=JSON.parse(Buffer.concat(chunks));if(!Array.isArray(value))throw Error();resolve(value);}
         catch{reject(Object.assign(new Error('cli_failed'),{code:'cli_failed',status:502}));}
@@ -156,8 +155,8 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
     const task=virtual({},target);return testConnection(cliPath,parseConnection({...task.connection,secret}),signal,Math.min(timeout,15000),tempRoot);
    });
   },
-  async create(uid,body){return exclusive(async()=>{const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');return store.createTask(body);});},
-  async update(uid,id,body){return exclusive(async()=>{const previous=await find(id);requireRevision(previous,body);const data=validateTask(body);await shares.resolve(uid,data.shareId,'read');if(!previous.schedule.enabled||data.source!==previous.source||data.shareId!==previous.shareId||data.targetId!==previous.targetId)await credentials.remove(id);return store.updateTask(id,body);});},
+  async create(uid,body){return exclusive(async()=>{const data=validateTask(body,{allowUnnamed:true}),grant=await shares.resolve(uid,data.shareId,'read');return store.createTask({...body,name:data.name||'备份'+grant.label});});},
+  async update(uid,id,body){return exclusive(async()=>{const previous=await find(id);requireRevision(previous,body);const data=validateTask(body,{allowUnnamed:true}),grant=await shares.resolve(uid,data.shareId,'read');if(!previous.schedule.enabled||data.source!==previous.source||data.shareId!==previous.shareId||data.targetId!==previous.targetId)await credentials.remove(id);return store.updateTask(id,{...body,name:data.name||'备份'+grant.label});});},
   async deleteTask(uid,id,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(async()=>{requireRevision(await find(id),body);await credentials.remove(id);return store.deleteTask(id,body.expectedRevision);});},
   async deleteRun(uid,id,runId,body){if(!inputKeys(body,['expectedRevision']))fail('invalid_task');return exclusive(()=>store.deleteRun(id,runId,body.expectedRevision));},
   async scheduling(){await init();const available=(await credentials.capabilities()).available&&typeof authorizeScheduled==='function';return {available,reason:available?undefined:'credential_unavailable'};},
@@ -210,7 +209,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
         const grant=await shares.resolve(uid,task.shareId,'read');
         const stage=await privateDirectory(tempRoot);
         try{
-          const source=await stageSource(grant.path,task.source,stage,authorized(uid,signal));
+          const source=await stageSource(grant.path,task.source,stage,authorized(uid,signal),{signal});
           const time=Math.floor(clock()/1000);
           await runCli(cliPath,['backup','data.pxar:'+source.sourcePath,...argumentsFor(task),'--backup-type','host','--backup-id',task.backupId,'--backup-time',String(time),'--crypt-mode','none'],credential,signal,timeout,false,undefined,undefined,tempRoot);
           const snapshot='host/'+task.backupId+'/'+new Date(time*1000).toISOString().replace('.000Z','Z');
@@ -244,8 +243,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
         const grant=await shares.resolve(uid,body.shareId,'write');
         const stage=await privateDirectory(stateDir);
         try{
-          const space=await statfs(stage);
-          if(space.bavail*space.bsize<256*1024*1024)fail('size_limit',413);
+          await ensureSpace(stage);
           const payload=join(stage,'payload');
           // The real CLI opens every supplied target ancestor for reading.
           // Start in our private stage so protected fnOS ancestors only need
@@ -254,7 +252,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
           await publishRestore(grant.path,body.destination,payload,(path,access)=>{
             if(signal.aborted)fail('operation_interrupted',409);
             return access==='read'&&inside(stage,path)?Promise.resolve():shares.authorize(uid,path,access);
-          });
+          },{signal});
           return {snapshot:body.snapshot,archive:body.archive,shareId:body.shareId,destination:body.destination};
         }finally{await rm(stage,{recursive:true,force:true});}
       });

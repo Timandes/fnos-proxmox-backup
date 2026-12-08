@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import fsDefault from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -189,18 +190,64 @@ test('FIFO special files fail without blocking or writing through them', { skip:
   await assert.rejects(subject.publishRestore(share, 'new', restored, permit), errorCode('unsafe_path', 400));
 });
 
-test('64 MiB size limit refuses a sparse oversized file without publishing it', { skip: !linux }, async (t) => {
+test('source and same-filesystem restore accept more than 64 MiB', { skip: !linux }, async (t) => {
   const { share, stage } = await fixture(t);
   const handle = await fs.open(path.join(share, 'oversized'), 'w');
   await handle.truncate(67108865);
   await handle.close();
-  await assert.rejects(subject.stageSource(share, '', stage, permit), errorCode('size_limit', 413));
+  const staged=await subject.stageSource(share,'',stage,permit);
+  assert.equal(staged.bytes,67108865);
+  assert.deepEqual(await subject.publishRestore(share,'large-restored',staged.sourcePath,permit),{files:1,bytes:67108865});
+  const digest=async p=>{const h=createHash('sha256');for await(const chunk of (await fs.open(p)).createReadStream())h.update(chunk);return h.digest('hex');};
+  assert.equal(await digest(path.join(share,'large-restored/oversized')),await digest(path.join(share,'oversized')));
 });
 
-test('4096 entry limit bounds empty-file trees', { skip: !linux }, async (t) => {
+test('source and same-filesystem restore accept more than 4096 entries', { skip: !linux }, async (t) => {
   const { share, stage } = await fixture(t);
   for (let i = 0; i < 4097; i++) await fs.writeFile(path.join(share, `file-${String(i).padStart(4, '0')}`), '');
-  await assert.rejects(subject.stageSource(share, '', stage, permit), errorCode('size_limit', 413));
+  const staged=await subject.stageSource(share,'',stage,permit);
+  assert.equal(staged.files,4097);
+  assert.deepEqual(await subject.publishRestore(share,'many-restored',staged.sourcePath,permit),{files:4097,bytes:0});
+  assert.equal((await fs.readdir(path.join(share,'many-restored'))).length,4097);
+});
+
+test('space lost while streaming source data aborts without touching source bytes', {skip:!linux},async t=>{
+ const {share,stage}=await fixture(t);await fs.writeFile(path.join(share,'large'),Buffer.alloc(3*1024*1024,7));
+ const original=fsDefault.statfs;
+ t.mock.method(fsDefault,'statfs',async(p,o)=>{
+  const info=await original(p,o),copied=await fs.stat(path.join(stage,'data/large')).catch(()=>({size:0}));
+  return copied.size>0?{...info,bavail:0n}:info;
+ });
+ await assert.rejects(subject.stageSource(share,'',stage,permit),errorCode('insufficient_space',507));
+ assert.equal((await fs.stat(path.join(share,'large'))).size,3*1024*1024);
+ assert((await fs.stat(path.join(stage,'data/large'))).size<3*1024*1024);
+});
+
+test('cancellation inside a single large file stops copying before publication', {skip:!linux},async t=>{
+ const f=await fixture(t),controller=new AbortController();await fs.writeFile(path.join(f.restored,'large'),Buffer.alloc(3*1024*1024,7));
+ const original=fsDefault.statfs;
+ t.mock.method(fsDefault,'statfs',async(p,o)=>{
+  const info=await original(p,o),copied=await fs.stat(path.join(p,'large')).catch(()=>({size:0}));
+  if(copied.size>0)controller.abort();return info;
+ });
+ await assert.rejects(subject.publishRestore(f.share,'cancelled',f.restored,permit,{signal:controller.signal}),errorCode('operation_interrupted',409));
+ await assert.rejects(fs.stat(path.join(f.share,'cancelled')),{code:'ENOENT'});
+ assert.deepEqual((await fs.readdir(f.base)).sort(),['outside','restored','share','stage']);
+});
+
+test('native metadata ENOSPC and EDQUOT remain space failures at direct publish, session startup and commit', {skip:!linux},async t=>{
+ for(const kind of ['direct','startup','commit'])for(const code of ['ENOSPC','EDQUOT'])await t.test(kind+' '+code,async t=>{
+  const f=kind==='direct'?await fixture(t):await crossFixture(t);await twoFiles(f.restored);
+  const c=path.join(f.base,'fault.c'),library=path.join(f.base,'fault.so'),wrapper=path.join(f.base,'fault-publisher');
+  const body=kind==='startup'?'int mkdirat(int fd,const char *name,mode_t mode){(void)fd;(void)name;(void)mode;errno=PB_TEST_ERRNO;return -1;}':'long syscall(long n,...){(void)n;errno=PB_TEST_ERRNO;return -1;}';
+  await fs.writeFile(c,'#include <errno.h>\n#include <sys/types.h>\n#include <unistd.h>\n'+body+'\n');
+  execFileSync('cc',['-shared','-fPIC','-DPB_TEST_ERRNO='+code,c,'-o',library]);
+  const quote=p=>"'"+p.replaceAll("'","'\\''")+"'";
+  await fs.writeFile(wrapper,'#!/bin/sh\nexport LD_PRELOAD='+quote(library)+'\nexec '+quote(nativePublisher)+' "$@"\n',{mode:0o700});
+  await assert.rejects(subject.publishRestore(f.share,'failed-copy',f.restored,permit,{publishPath:wrapper}),errorCode('insufficient_space',507));
+  await assert.rejects(fs.stat(path.join(f.share,'failed-copy')),{code:'ENOENT'});
+  if(kind==='commit')assert.deepEqual(await fs.readdir(f.workspace),[]);
+ });
 });
 
 test('source descriptor remains pinned when an authorized directory is swapped for a symlink', { skip: !linux }, async (t) => {
@@ -323,6 +370,31 @@ async function crossFixture(t) {
   return {...f,share:target,workspace:path.join(target,'.proxmox-backup-restore')};
 }
 
+test('cross-filesystem restore accepts a file above 64 MiB and checks its hash', {skip:!linux},async t=>{
+ const f=await crossFixture(t),info=await fs.statfs(f.share);
+ if(info.bavail*info.bsize<70*1024*1024){t.skip('Isolated second filesystem lacks space for this 65 MiB fixture.');return;}
+ const file=await fs.open(path.join(f.restored,'large'),'w');await file.truncate(67108865);await file.close();
+ assert.deepEqual(await subject.publishRestore(f.share,'large-copy',f.restored,permit),{files:1,bytes:67108865});
+ const hash=async p=>{const h=createHash('sha256');for await(const chunk of (await fs.open(p)).createReadStream())h.update(chunk);return h.digest('hex');};
+ assert.equal(await hash(path.join(f.share,'large-copy/large')),await hash(path.join(f.restored,'large')));
+});
+
+test('cross-filesystem space failure cleans only the private payload and never publishes', {skip:!linux},async t=>{
+ const f=await crossFixture(t);await twoFiles(f.restored);await fs.writeFile(path.join(f.share,'keep'),'unchanged');
+ const original=fsDefault.statfs;
+ t.mock.method(fsDefault,'statfs',async(p,o)=>({...await original(p,o),bavail:0n}));
+ await assert.rejects(subject.publishRestore(f.share,'failed-copy',f.restored,permit),errorCode('insufficient_space',507));
+ await assert.rejects(fs.stat(path.join(f.share,'failed-copy')),{code:'ENOENT'});
+ assert.deepEqual(await fs.readdir(f.workspace),[]);assert.equal(await fs.readFile(path.join(f.share,'keep'),'utf8'),'unchanged');
+});
+
+test('an empty restored tree still checks available target space before publication', {skip:!linux},async t=>{
+ const f=await crossFixture(t),original=fsDefault.statfs;
+ t.mock.method(fsDefault,'statfs',async(p,o)=>({...await original(p,o),bavail:0n}));
+ await assert.rejects(subject.publishRestore(f.share,'empty-copy',f.restored,permit),errorCode('insufficient_space',507));
+ await assert.rejects(fs.stat(path.join(f.share,'empty-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+});
+
 test('cross-filesystem restore publishes two files with SHA-256 and private modes under restrictive umask', {skip:!linux}, async t=>{
   const f=await crossFixture(t);await twoFiles(f.restored);
   const old=process.umask(0o177);
@@ -384,8 +456,7 @@ test('cross-filesystem unsafe workspace and restored contents fail without chang
   await fs.symlink(f.outside,path.join(f.restored,'link'));
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
   assert.deepEqual(await fs.readdir(f.workspace),['keep']);await fs.unlink(path.join(f.restored,'link'));
-  const oversized=await fs.open(path.join(f.restored,'oversized'),'w');await oversized.truncate(67108865);await oversized.close();
-  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('size_limit',413));
+  assert.deepEqual(await subject.publishRestore(f.share,'new-copy',f.restored,permit),{files:2,bytes:31});
   assert.deepEqual(await fs.readdir(f.workspace),['keep']);
 });
 
@@ -456,10 +527,11 @@ test('cross-filesystem hardlinks and special files cannot enter a published tree
   assert.equal(await fs.readFile(path.join(f.outside,'keep'),'utf8'),'outside');assert.deepEqual(await fs.readdir(f.workspace),[]);
 });
 
-test('cross-filesystem entry cap refuses a large empty tree without publishing partial output', {skip:!linux}, async t=>{
+test('cross-filesystem publication accepts more than 4096 entries without a partial final directory', {skip:!linux}, async t=>{
   const f=await crossFixture(t);for(let i=0;i<4097;i++)await fs.writeFile(path.join(f.restored,'entry-'+i),'');
-  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('size_limit',413));
-  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+  assert.deepEqual(await subject.publishRestore(f.share,'new-copy',f.restored,permit),{files:4097,bytes:0});
+  assert.equal((await fs.readdir(path.join(f.share,'new-copy'))).length,4097);assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('target_exists',409));
 });
 
 test('restore rejects reserved private workspace destinations before creating any shared entry', {skip:!linux}, async t=>{

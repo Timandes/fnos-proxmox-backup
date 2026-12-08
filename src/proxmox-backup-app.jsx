@@ -116,7 +116,7 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   async function testSavedTarget(item){
     if(requestLock.current)return;requestLock.current=true;setBusy('target-test');setPanel({kind:'target-testing',targetId:item.id});setDirty(false);setPanelError('');
     try{const result=await workflowRequest('targets/'+item.id+'/test',{method:'POST',secure,body:{expectedRevision:item.revision}});if(await refresh())setPanel({kind:'target-test-result',targetId:item.id,ok:result.state==='connected'});}
-    catch(error){if(!handleError(error)){if(['target_changed','target_not_found'].includes(error.code))await refresh();else setPanel({kind:'target-test-result',targetId:item.id,code:error.code});}}
+    catch(error){if(!handleError(error)){if(['target_changed','target_not_found'].includes(error.code))await refresh();else setPanel({kind:'target-test-result',targetId:item.id,server:{host:item.host,port:item.port},code:error.code});}}
     finally{requestLock.current=false;if(mounted.current)setBusy('');}
   }
   async function removeItem(){
@@ -129,7 +129,7 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   function panelBody(){if(!panel)return null;
     if(['target-create','target-edit'].includes(panel.kind))return <><ErrorNotice code={panelError}/><TargetForm tasks={data.tasks} target={panelTarget} disabled={!!busy} onSave={saveTarget} onCancel={close} onDirty={()=>{setDirty(true);setPanelError('');}}/></>;
     if(panel.kind==='target-testing')return <p role="status">正在测试已保存的目标连接…</p>;
-    if(panel.kind==='target-test-result')return <>{panel.ok?<div className="note">连接成功，已验证目标存储位置。</div>:<ErrorNotice code={panel.code}/>}<button onClick={close}>关闭</button></>;
+    if(panel.kind==='target-test-result')return <>{panel.ok?<div className="note">连接成功，已验证目标存储位置。</div>:<ErrorNotice code={panel.code} server={panel.server}/>}<button onClick={close}>关闭</button></>;
     if(panel.kind.startsWith('delete-'))return <><ErrorNotice code={panelError}/><DeleteConfirmation kind={panel.kind.slice(7)} item={panel.kind==='delete-target'?panelTarget:panel.kind==='delete-task'?task:panel.run} tasks={data.tasks} runCount={history.length} disabled={!!busy} onCancel={close} onConfirm={removeItem}/></>;
     if(!task&&panel.kind!=='create')return null;
     if(['create','edit'].includes(panel.kind))return <><ErrorNotice code={panelError}/><TaskWizard task={panel.kind==='edit'?task:undefined} shares={data.shares} targets={data.targets} disabled={!!busy} onDirty={()=>{setDirty(true);setPanelError('');}} onCancel={close} onSave={saveTask}/></>;

@@ -83,7 +83,7 @@ export function createGatewayApp({cliPath = PB_CLI_PATH, timeout = 2500, stateDi
     ['snapshot_not_allowed',400],['archive_not_allowed',400],['task_not_found',404],['task_changed',409],
     ['authorization_required',403],['authorization_unavailable',503],['workflow_unavailable',503],
     ['platform_unsupported',503],['cli_unavailable',503],['cli_failed',502],['cli_timeout',504],
-    ['operation_busy',409],['target_exists',409],['filesystem_denied',403],['size_limit',413],
+    ['operation_busy',409],['target_exists',409],['filesystem_denied',403],['size_limit',413],['insufficient_space',507],
     ['operation_interrupted',409],['storage_unavailable',503],
     ['cross_filesystem',409],
     ['invalid_schedule',400],['manual_backup_required',409],['credential_unavailable',503],['token_scope_unverified',403],

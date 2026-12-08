@@ -6,3 +6,5 @@
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 
 .danger{color:#b32d3d}.danger:not(:disabled):hover{background:#fff0f1;border-color:#d17985}
+
+.required-mark{color:var(--danger,#b42332);margin-left:.25em}
