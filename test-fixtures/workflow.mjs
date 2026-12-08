@@ -35,6 +35,11 @@ import {readFileSync,writeFileSync,existsSync,cpSync,mkdirSync,openSync,closeSyn
 import assert from 'node:assert/strict';
 import {join,isAbsolute} from 'node:path';
 const a=process.argv.slice(2),store=${JSON.stringify(store)};
+if(a[0]==='version'){
+ assert.deepEqual(a,['version','--output-format','json']);
+ assert.equal(process.env.PBS_PASSWORD_FD,undefined);
+ console.log(JSON.stringify({client:{version:'4.0',release:'11'}}));process.exit(0);
+}
 assert.equal(readFileSync(3,'utf8').trim(),${JSON.stringify(secret)});
 assert(!a.join(' ').includes(${JSON.stringify(secret)}));
 assert.equal(process.env.PBS_PASSWORD,undefined);
