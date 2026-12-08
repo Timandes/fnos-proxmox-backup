@@ -42,9 +42,9 @@
 
 **Interfaces:** --http selects a non-localhost HTTP full browser roundtrip. Both modes run against source and extracted FPK. Candidate version 0.3.2.
 
-- [ ] Extend full browser checks to HTTP manual/synthetic-scheduled roundtrip, SHA-256, deletes and failures; verify request metadata/token behavior.
-- [ ] Run both protocol suites in Linux CI and actual FPK acceptance, retain all current negative tests; update version/readback/docs.
-- [ ] Commit/push current branch; verify Linux Node 22.13/latest and download/read back the same officially packed unsigned FPK; record hash.
+- [x] Extend full browser checks to HTTP manual/synthetic-scheduled roundtrip, SHA-256, deletes and failures; verify request metadata/token behavior.
+- [x] Run both protocol suites in Linux CI and actual FPK acceptance, retain all current negative tests; update version/readback/docs.
+- [x] Commit/push current branch; verify Linux Node 22.13/latest and download/read back the same officially packed unsigned FPK; record hash.
 
 ### Task 3: Device entry and delivery
 
@@ -52,6 +52,6 @@
 
 **Interfaces:** Existing authorized app upgrade; synthetic Target create/edit/delete through logged-in desktop; no real PBS credentials.
 
-- [ ] Install accepted artifact, verify actual version/account/Socket and desktop requests.
-- [ ] Verify HTTP desktop synthetic target/task management if a user login is available; otherwise report the precise login blocker and request user handoff.
-- [ ] Review whole change, record results/limits, commit/push documents and verify final SHA/CI; deliver FPK/hash and clearly scoped device result.
+- [x] Install accepted artifact, verify actual version/account/Socket and desktop requests.
+- [x] Verify HTTP desktop synthetic target/task management if a user login is available; otherwise report the precise login blocker and request user handoff.
+- [x] Review whole change, record results/limits, commit/push documents and verify final SHA/CI; deliver FPK/hash and clearly scoped device result.
