@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
 
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRIES = 4096;
@@ -15,7 +16,7 @@ const FILE_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOL
 const failures = new Map([
   ['invalid_path', 400], ['unsafe_path', 400], ['authorization_required', 403],
   ['filesystem_denied', 403], ['target_exists', 409], ['size_limit', 413],
-  ['platform_unsupported', 503], ['cross_filesystem', 409], ['operation_interrupted', 409],
+  ['platform_unsupported', 503], ['cross_filesystem', 409], ['operation_interrupted', 409], ['publication_uncertain', 409],
 ]);
 
 function failure(code) {
@@ -217,6 +218,71 @@ async function atomicPublish(publishPath, privateParent, sourceName, parent, tar
   if (exitCode !== 0) throw failure('filesystem_denied');
 }
 
+async function publisherSession(publishPath, privateParent, parent, payload, target) {
+  const child = spawn(publishPath, ['--session', payload, target], {
+    stdio: ['pipe', 'pipe', 'ignore', 'ignore', privateParent.fd, parent.fd], env: {},
+  });
+  child.on('error', () => {});
+  child.stdin.on('error', () => {});
+  let exited = false;
+  const closed = new Promise(resolve => child.once('close', code => { exited = true; resolve(code); }));
+  const protocol = createInterface({ input: child.stdout });
+  const lines = protocol[Symbol.asyncIterator]();
+  async function line() {
+    let timer;
+    try {
+      const row = await Promise.race([lines.next(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(failure('filesystem_denied')), 5000);
+      })]);
+      if (row.done || row.value.length > 32) throw failure('filesystem_denied');
+      return row.value;
+    } finally { clearTimeout(timer); }
+  }
+  async function stop() {
+    if (!child.stdin.writableEnded) child.stdin.end();
+    let timer;
+    try {
+      await Promise.race([closed, new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
+      if (!exited) { child.kill('SIGKILL'); await closed; }
+    } finally { clearTimeout(timer); protocol.close(); }
+  }
+  async function exitCode() {
+    let timer;
+    try {
+      return await Promise.race([closed, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(failure('publication_uncertain')), 5000);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  try {
+    if (await line() !== 'ready') throw failure('filesystem_denied');
+    // Follow only this known child-owned descriptor, never the mutable shared
+    // workspace name. The helper keeps FD6 pinned until publication/abort.
+    const workspace = await fs.open(`/proc/${child.pid}/fd/6`, DIRECTORY_FLAGS & ~constants.O_NOFOLLOW);
+    try {
+      const stat = await workspace.stat();
+      if (stat.uid !== process.geteuid() || (stat.mode & 0o7777) !== 0o700 || stat.dev !== (await parent.stat()).dev) throw failure('unsafe_path');
+    } catch (error) { await workspace.close(); throw error; }
+    return {
+      workspace, stop,
+      async publish() {
+        child.stdin.end('P');
+        let response;
+        try { response = await line(); } catch { throw failure('publication_uncertain'); }
+        const match = /^result (0|1|17|18)$/.exec(response);
+        if (!match || await exitCode() !== Number(match[1])) throw failure('publication_uncertain');
+        if (match[1] === '17') throw failure('target_exists');
+        if (match[1] === '18') throw failure('cross_filesystem');
+        if (match[1] !== '0') throw failure('filesystem_denied');
+      },
+    };
+  } catch (error) {
+    await stop();
+    if (await closed === 20) throw failure('unsafe_path');
+    throw error;
+  }
+}
+
 export async function publishRestore(rootPath, relative, restoredPath, authorize, {
   publishPath = fileURLToPath(new URL('./bin/pb-publish', import.meta.url)),
 } = {}) {
@@ -226,6 +292,8 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
   let destination;
   let privateParent;
   let cleanName;
+  let session;
+  let publicationParent;
   let published = false;
   try {
     requirePlatformAndAuthorization(authorize);
@@ -247,28 +315,36 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
     privateParent = await openAbsoluteDirectory(path.dirname(restoredPath));
     const privateStat = await privateParent.stat();
     if ((privateStat.mode & 0o077) !== 0 || privateStat.uid !== process.geteuid()) throw failure('unsafe_path');
-    if (privateStat.dev !== (await parent.stat()).dev) throw failure('cross_filesystem');
     cleanName = `.pb-publish-${randomUUID()}`;
-    // mkdir/open/chmod happens exclusively inside the caller's trusted private
-    // staging parent. No shared destination entry is ever opened or chmodded.
-    destination = await createDirectory(privateParent, cleanName);
+    publicationParent = privateParent;
+    if (privateStat.dev !== (await parent.stat()).dev) {
+      session = await publisherSession(publishPath, privateParent, parent, cleanName, name);
+      publicationParent = session.workspace;
+    }
+    // New payloads are created only inside a pinned private parent. Shared
+    // workspace names and competing final destinations are never chmodded.
+    destination = await createDirectory(publicationParent, cleanName);
     const count = { files: 0, bytes: 0, entries: 0 };
     await copyDirectory(source, destination, authorize, count);
     await authorizeHandle(parent, 'write', authorize);
-    await atomicPublish(publishPath, privateParent, cleanName, parent, name);
+    if (session) await session.publish();
+    else await atomicPublish(publishPath, privateParent, cleanName, parent, name);
     published = true;
     return { files: count.files, bytes: count.bytes };
   } catch (error) {
     throw sanitize(error);
   } finally {
     try {
-      if (privateParent && cleanName && !published) {
+      // Reap the helper before cleanup: an unacknowledged rename must never
+      // race recursive cleanup of the payload that might already be published.
+      if (session) await session.stop();
+      if (publicationParent && cleanName && !published) {
         // Cleanup is confined to private staging and must not mask the original
         // sanitized failure. The caller also owns this staging lifecycle.
-        await fs.rm(anchored(privateParent, cleanName), { recursive: true, force: true }).catch(() => {});
+        await fs.rm(anchored(publicationParent, cleanName), { recursive: true, force: true }).catch(() => {});
       }
     } finally {
-      for (const handle of [destination, source, privateParent, parent, root]) if (handle) await handle.close();
+      for (const handle of [destination, source, session?.workspace, privateParent, parent, root]) if (handle) await handle.close();
     }
   }
 }

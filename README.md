@@ -2,7 +2,7 @@
 
 飞牛 fnOS 上的第三方 PBS 图形界面，并非飞牛或 Proxmox 官方产品。使用 Node.js 22.13+ 内置 SQLite、Express、React/Vite，依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发客户端。包名 `proxmox-backup`，网关前缀 `/app/proxmox-backup`，原创代码采用 [Apache-2.0](LICENSE)。
 
-0.3.3 候选版采用已确认原 demo 布局：左侧导航、中央列表、按操作展开的右侧面板，首页默认收起。管理员先创建备份目标并保存凭据，再创建仅引用该目标的任务。测试连接、手动备份、快照查询和新目录恢复直接复用目标凭据。目标有任务引用时禁止删除；删除任务级联删除其运行记录；可单独删除运行记录并重算最近结果。以上删除均不影响用户文件或 PBS 备份。
+0.3.4 候选版采用已确认原 demo 布局：左侧导航、中央列表、按操作展开的右侧面板，首页默认收起。管理员先创建备份目标并保存凭据，再创建仅引用该目标的任务。测试连接、手动备份、快照查询和新目录恢复直接复用目标凭据。目标有任务引用时禁止删除；删除任务级联删除其运行记录；可单独删除运行记录并重算最近结果。以上删除均不影响用户文件或 PBS 备份。
 
 HTTP、HTTPS 飞牛入口均可管理和执行操作，管理员/同源校验保留。0.3.3 移除默认测试共享声明，只使用飞牛应用设置中管理员授权的目录，并在每次操作时复核用户 ACL；没有授权时显示指引并禁止文件操作。升级不删除此前已有共享目录或文件。0.3.3 已通过双协议 Linux 及实际 FPK 合成闭环，并完成真实 HTTP 桌面正常升级、空授权时阻止操作及历史 11 文件 SHA-256 保留验证；本轮真实设备未读 PBS 密钥或执行远端备份。目标/任务管理的真实 HTTP 验收见 0.3.2 记录。
 
@@ -12,7 +12,7 @@ HTTP、HTTPS 飞牛入口均可管理和执行操作，管理员/同源校验保
 
 卸载必须在向导明确确认，清除应用专属 var/etc/home/tmp 中的配置、目标凭据、任务、记录、日志、缓存和内部暂存；取消卸载不清理，升级保留数据。用户源文件、恢复至共享的新目录、PBS 数据均保留。停止服务或清理失败会报错，拒绝假装完成。0.3.1 已通过真实 fnOS 卸载取消/清除及同包重装空状态验收，源文件、恢复文件与 PBS 快照保持。
 
-文件操作只支持 Linux，并逐次检查飞牛共享授权及当前管理员 ACL。备份输入与恢复发布上限为 64 MiB / 4096 项，拒绝越界、链接和特殊文件。恢复只允许同文件系统中尚不存在的新目录，经 `RENAME_NOREPLACE` 原子发布，不覆盖；暂存监测不是硬磁盘配额。使用 TLS，系统 CA 或独立核对的 SHA-256 指纹，无跳过验证选项；当前未启用客户端备份加密。连接测试只证明能查询指定命名空间，不代表有写入/恢复权限。
+文件操作只支持 Linux，并逐次检查飞牛共享授权及当前管理员 ACL。备份输入与恢复发布上限为 64 MiB / 4096 项，拒绝越界、链接和特殊文件。恢复支持跨文件系统，目标必须是尚不存在的新目录，经 `RENAME_NOREPLACE` 原子发布，不覆盖；跨卷时目标父目录会保留应用所有的 0700 私有工作目录，仅清理本次 payload，不按共享路径递归删除。发布回执丢失时报告结果待核对，不声称回滚；暂存监测不是硬磁盘配额。使用 TLS，系统 CA 或独立核对的 SHA-256 指纹，无跳过验证选项；当前未启用客户端备份加密。连接测试只证明能查询指定命名空间，不代表有写入/恢复权限。
 
 **生产定时保持不可用**，本轮不集成真实调度。既有隔离调度测试仍要求独立受保护凭据服务、权威最小权限和管理员核验；不能用目标明文凭据绕过。无保留清理、覆盖恢复、VM 或多引擎。
 
@@ -46,4 +46,4 @@ PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
 
 构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。构建流程不签名、发布或自动部署；0.3.1 的同一测试包已另获授权完成真实设备验收。
 
-[授权共享与验收](docs/0.3.3-authorized-shares-acceptance.md) · [HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
+[跨文件系统恢复与验收](docs/0.3.4-cross-filesystem-acceptance.md) · [授权共享与验收](docs/0.3.3-authorized-shares-acceptance.md) · [HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。

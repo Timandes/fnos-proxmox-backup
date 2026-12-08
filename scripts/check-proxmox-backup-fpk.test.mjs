@@ -31,7 +31,7 @@ for name in ('pb-cli','pb-publish','pb-cleanup'):
  app.append(regular('server/bin/'+name,bytes(elf)+(b'GLIBC_9.99' if name=='pb-cleanup' and option.get('newer_abi') else b''),0o700))
 if option.get('bad_app'):
  name,kind=option['bad_app'];app.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
-manifest='appname=proxmox-backup\nversion=0.3.3\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
+manifest='appname=proxmox-backup\nversion=0.3.4\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
 resource={'api-scope':['trim.file.sharedAccess','trim.file.userAcl']}
 if option.get('declared_share'):resource['data-share']={'shares':[{'name':'proxmox-backup/test-data'}]}
 outer=[regular('manifest',manifest),regular('config/privilege','{"defaults":{"run-as":"package"}}'),regular('config/resource',json.dumps(resource)),regular('cmd/main','#!/bin/sh\n',0o700),regular('ICON.PNG',b'\x89PNG\r\n\x1a\n'),regular('ICON_256.PNG',b'\x89PNG\r\n\x1a\n'),regular('app.tgz',pack(app))]

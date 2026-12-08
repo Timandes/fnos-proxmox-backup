@@ -44,6 +44,7 @@ jobs:
         run: |
           node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE"
           node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE" --http
+          node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE" --http --cross-filesystem
       - name: Verify official isolated Linux fnpack
         if: github.event_name == 'workflow_dispatch' && matrix.node == '22'
         env:

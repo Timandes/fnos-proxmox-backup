@@ -307,10 +307,157 @@ test('missing or failed publisher never falls back to a shared-directory copy', 
   assert.equal(await fs.readFile(path.join(restored, 'data'), 'utf8'), 'synthetic');
 });
 
-test('different destination filesystem fails closed before any publication', { skip: !linux }, async (t) => {
+test('a different but unwritable filesystem fails closed before any publication', { skip: !linux }, async (t) => {
   const { restored, base } = await fixture(t);
   if ((await fs.stat('/proc')).dev === (await fs.stat(base)).dev) return t.skip('requires distinct proc filesystem');
   await fs.writeFile(path.join(restored, 'data'), 'synthetic');
-  await assert.rejects(subject.publishRestore('/proc', 'pb-restore-isolated-test', restored, permit), errorCode('cross_filesystem', 409));
+  await assert.rejects(subject.publishRestore('/proc', 'pb-restore-isolated-test', restored, permit), errorCode('filesystem_denied', 403));
   assert.equal(await fs.readFile(path.join(restored, 'data'), 'utf8'), 'synthetic');
+});
+
+async function crossFixture(t) {
+  const f=await fixture(t);
+  const target=await fs.mkdtemp('/dev/shm/pb-cross-');
+  t.after(()=>fs.rm(target,{recursive:true,force:true}));
+  assert.notEqual((await fs.stat(target)).dev,(await fs.stat(f.base)).dev,'fixture must use distinct real filesystems');
+  return {...f,share:target,workspace:path.join(target,'.proxmox-backup-restore')};
+}
+
+test('cross-filesystem restore publishes two files with SHA-256 and private modes under restrictive umask', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);
+  const old=process.umask(0o177);
+  try{assert.deepEqual(await subject.publishRestore(f.share,'new-copy',f.restored,permit),{files:2,bytes:31});}finally{process.umask(old);}
+  assert.deepEqual(await hashes(path.join(f.share,'new-copy')),await hashes(f.restored));
+  assert.equal((await fs.stat(f.workspace)).mode&0o777,0o700);
+  assert.deepEqual(await fs.readdir(f.workspace),[]);
+  for(const name of ['one.txt','nested/two.bin'])assert.equal((await fs.stat(path.join(f.share,'new-copy',name))).mode&0o777,0o600);
+  await fs.writeFile(path.join(f.workspace,'keep'),'older private content');
+  const before=await fs.stat(f.workspace);
+  await subject.publishRestore(f.share,'second-copy',f.restored,permit);
+  assert.equal((await fs.stat(f.workspace)).ino,before.ino);
+  assert.equal(await fs.readFile(path.join(f.workspace,'keep'),'utf8'),'older private content');
+  assert.deepEqual(await fs.readdir(f.workspace),['keep']);
+});
+
+test('cross-filesystem competing destination stays unchanged and only this operation payload is cleaned', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);let inserted=false;
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
+    if(!inserted&&access==='read'&&name.endsWith('/one.txt')){inserted=true;await fs.mkdir(path.join(f.share,'new-copy'),{mode:0o755});await fs.writeFile(path.join(f.share,'new-copy/keep'),'existing');}
+  }),errorCode('target_exists',409));
+  assert.equal(inserted,true);assert.equal(await fs.readFile(path.join(f.share,'new-copy/keep'),'utf8'),'existing');
+  assert.equal((await fs.stat(path.join(f.share,'new-copy'))).mode&0o777,0o755);
+  assert.deepEqual(await fs.readdir(f.workspace),[]);
+});
+
+test('cross-filesystem publication rechecks revoked authorization and rejects an out-of-scope moved parent', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);let writes=0;
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
+    if(access==='write'&&++writes>1)throw new Error('revoked');
+  }),errorCode('authorization_required',403));
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await fs.mkdir(path.join(f.share,'parent'));let moved=false;
+  await assert.rejects(subject.publishRestore(f.share,'parent/new-copy',f.restored,async(name,access)=>{
+    if(access==='read'&&!moved&&name.endsWith('/one.txt')){moved=true;await fs.rename(path.join(f.share,'parent'),path.join(f.share,'moved'));}
+    if(access==='write'&&name!==path.join(f.share,'parent'))throw new Error('out of scope');
+  }),errorCode('authorization_required',403));
+  await assert.rejects(fs.stat(path.join(f.share,'moved/new-copy')),{code:'ENOENT'});
+});
+
+test('cross-filesystem workspace name replacement never redirects copying, publishing or cleanup', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);let swapped=false;
+  await subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
+    if(!swapped&&access==='read'&&name.endsWith('/one.txt')){
+      swapped=true;await fs.rename(f.workspace,path.join(f.share,'parked-workspace'));await fs.symlink(f.outside,f.workspace);
+    }
+  });
+  assert.equal(swapped,true);assert.deepEqual(await hashes(path.join(f.share,'new-copy')),await hashes(f.restored));
+  assert.deepEqual(await fs.readdir(f.outside),[]);assert.equal((await fs.lstat(f.workspace)).isSymbolicLink(),true);
+  assert.deepEqual(await fs.readdir(path.join(f.share,'parked-workspace')),[]);
+  await assert.rejects(subject.publishRestore(f.share,'second-copy',f.restored,permit),errorCode('unsafe_path',400));
+});
+
+test('cross-filesystem unsafe workspace and restored contents fail without changing existing entries', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);await fs.mkdir(f.workspace,{mode:0o755});await fs.chmod(f.workspace,0o755);await fs.writeFile(path.join(f.workspace,'keep'),'existing');
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
+  assert.equal((await fs.stat(f.workspace)).mode&0o777,0o755);assert.equal(await fs.readFile(path.join(f.workspace,'keep'),'utf8'),'existing');
+  await fs.chmod(f.workspace,0o700);
+  await fs.symlink(f.outside,path.join(f.restored,'link'));
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
+  assert.deepEqual(await fs.readdir(f.workspace),['keep']);await fs.unlink(path.join(f.restored,'link'));
+  const oversized=await fs.open(path.join(f.restored,'oversized'),'w');await oversized.truncate(67108865);await oversized.close();
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('size_limit',413));
+  assert.deepEqual(await fs.readdir(f.workspace),['keep']);
+});
+
+test('cross-filesystem helper failure is redacted and never creates the final directory', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);
+  const helper=path.join(f.base,'failed-helper');await fs.writeFile(helper,'#!/bin/sh\nprintf private-sensitive-output\\n\nexit 1\n',{mode:0o700});
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit,{publishPath:helper}),errorCode('filesystem_denied',403));
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});
+  assert.deepEqual(await hashes(f.restored),{'one.txt':'6055eb31aebbb340710621662d6d26ad03110f149b234c4f61480fe0e2b139d7','nested/two.bin':'da2cb6ad175bc966de5e79c6e16777f8a98b610c2424a894132df2815be50677'});
+});
+
+test('cross-filesystem interruption before commit leaves no final directory', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);let writes=0;
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
+    if(access==='write'&&++writes===2)throw Object.assign(new Error('operation_interrupted'),{code:'operation_interrupted'});
+  }),errorCode('operation_interrupted',409));
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+});
+
+test('lost publisher acknowledgement reports uncertainty and preserves the complete committed directory', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);
+  const helper=path.join(f.base,'lost-ack-helper');
+  await fs.writeFile(helper,`#!/usr/bin/python3
+import os,subprocess,sys
+os.umask(0o077)
+os.mkdir('.proxmox-backup-restore',0o700,dir_fd=5)
+fd=os.open('.proxmox-backup-restore',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=5)
+os.dup2(fd,6)
+print('ready',flush=True)
+if sys.stdin.read(1)=='P':
+ result=subprocess.run([${JSON.stringify(nativePublisher)},sys.argv[2],sys.argv[3]],pass_fds=(4,5,6),preexec_fn=lambda:os.dup2(6,4))
+ sys.exit(result.returncode)
+`,{mode:0o700});
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit,{publishPath:helper}),errorCode('publication_uncertain',409));
+  assert.deepEqual(await hashes(path.join(f.share,'new-copy')),await hashes(f.restored));
+  assert.deepEqual(await fs.readdir(f.workspace),[]);
+});
+
+test('publisher exit acknowledgement cannot leave a restore waiting forever', {skip:!linux,timeout:12000}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);
+  const pidFile=path.join(f.base,'helper.pid'),helper=path.join(f.base,'stopped-helper');
+  await fs.writeFile(helper,`#!/usr/bin/python3
+import os,signal,sys
+os.umask(0o077)
+os.mkdir('.proxmox-backup-restore',0o700,dir_fd=5)
+fd=os.open('.proxmox-backup-restore',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=5)
+os.dup2(fd,6)
+with open(${JSON.stringify(pidFile)},'w') as f:f.write(str(os.getpid()))
+print('ready',flush=True)
+if sys.stdin.read(1)=='P':
+ print('result 0',flush=True)
+ os.kill(os.getpid(),signal.SIGSTOP)
+`,{mode:0o700});
+  const started=Date.now();
+  const watchdog=setTimeout(async()=>{try{process.kill(Number(await fs.readFile(pidFile,'utf8')),'SIGKILL');}catch{}},8500);
+  try{await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit,{publishPath:helper}),errorCode('publication_uncertain',409));}
+  finally{clearTimeout(watchdog);}
+  assert.ok(Date.now()-started<7500,'publisher exit must have a bounded wait');
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+});
+
+test('cross-filesystem hardlinks and special files cannot enter a published tree', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);await fs.writeFile(path.join(f.outside,'keep'),'outside');
+  const bad=path.join(f.restored,'bad');await fs.link(path.join(f.outside,'keep'),bad);
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));await fs.unlink(bad);
+  execFileSync('mkfifo',[bad]);
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
+  assert.equal(await fs.readFile(path.join(f.outside,'keep'),'utf8'),'outside');assert.deepEqual(await fs.readdir(f.workspace),[]);
+});
+
+test('cross-filesystem entry cap refuses a large empty tree without publishing partial output', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);for(let i=0;i<4097;i++)await fs.writeFile(path.join(f.restored,'entry-'+i),'');
+  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('size_limit',413));
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
 });

@@ -18,7 +18,7 @@ test('classifies known CLI failures without returning process output',()=>{
 });
 
 test('only returns fixed allowlisted detail codes',()=>{
-  for(const code of ['target_exists','operation_interrupted','credential_unavailable','token_scope_unverified','schedule_missed','schedule_blocked','cli_auth_failed']) {
+  for(const code of ['target_exists','publication_uncertain','operation_interrupted','credential_unavailable','token_scope_unverified','schedule_missed','schedule_blocked','cli_auth_failed']) {
     assert.equal(safeDetail(code),code);assert.ok(RUN_DETAILS.has(code));
   }
   assert.equal(safeDetail('password=synthetic-secret'),'cli_failed');

@@ -225,7 +225,7 @@ export function ManualWorkflow({secure}) {
     <p>管理员可从已授权的共享目录备份，并恢复到已授权共享内尚不存在的新目录。</p>
     <div className="pb-workflow-notice">
       <p>备份输入和恢复发布单次最多 64 MiB、4096 个文件条目；拒绝符号链接、硬链接和特殊文件。恢复暂存有运行时监测，但不是硬磁盘配额；超限终止，不发布恢复目录。</p>
-      <p>恢复通过原子操作发布到尚不存在的新目录，失败不覆盖原有目录。当前测试版仅支持恢复到与应用数据目录同一文件系统的共享。</p>
+      <p>支持跨文件系统恢复，通过原子操作发布到尚不存在的新目录，不覆盖原有目录；发布确认丢失时需核对结果。</p>
       <p>使用 TLS 传输；本阶段未启用备份客户端加密。手动凭据仅用于单次操作，提交后立即清空，不保存在浏览器中。定时专用 Token 须另行明确配置；安全服务不可用时拒绝启用。</p>
     </div>
     <div className="pb-workflow-toolbar"><button type="button" onClick={refreshClicked} disabled={loading || !!busy}>刷新共享与任务</button></div>

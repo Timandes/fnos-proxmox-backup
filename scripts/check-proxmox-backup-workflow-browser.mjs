@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod,realpath} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod,realpath,stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {createServer as http} from 'node:http';
 import {createServer as https} from 'node:https';
@@ -13,7 +13,9 @@ import {pathToFileURL} from 'node:url';
 
 const [stagedServer, ...modes] = process.argv.slice(2);
 const configurationOnly=modes.includes('--configuration-only'),httpMode=modes.includes('--http');
-assert(modes.every(mode=>['--configuration-only','--http'].includes(mode))&&new Set(modes).size===modes.length,'Unknown browser acceptance mode.');
+const crossFilesystem=modes.includes('--cross-filesystem');
+assert(modes.every(mode=>['--configuration-only','--http','--cross-filesystem'].includes(mode))&&new Set(modes).size===modes.length,'Unknown browser acceptance mode.');
+assert(!crossFilesystem||!configurationOnly&&process.platform==='linux','Cross-filesystem acceptance requires full isolated Linux.');
 assert(stagedServer, 'Pass the extracted app/server directory.');
 assert(configurationOnly||process.platform==='linux','Full file acceptance needs Linux; use --configuration-only to check task forms on another platform.');
 const extracted = resolve(stagedServer);
@@ -29,6 +31,7 @@ const servers = [];
 let browser;
 const fixtureUmask=process.umask();
 let page;
+let targetScratch;
 const secret = 'synthetic-browser-once-secret';
 const wrongSecret = 'synthetic-browser-rejected-secret';
 const redact = value => [secret,wrongSecret].reduce((text,credential)=>text.replaceAll(credential,'[REDACTED]'),String(value));
@@ -40,10 +43,12 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 try {
   const sourceRoot = join(scratch, 'source-share');
-  const targetRoot = join(scratch, 'target-share');
+  if(crossFilesystem)targetScratch=await mkdtemp('/dev/shm/pb-workflow-target-');
+  const targetRoot = targetScratch??join(scratch, 'target-share');
   const store = join(scratch, 'fixture-store');
   const stateDir = join(protectedParent, 'state');
-  await Promise.all([mkdir(join(sourceRoot, 'source'), {recursive:true}), mkdir(targetRoot), mkdir(store)]);
+  await Promise.all([mkdir(join(sourceRoot, 'source'), {recursive:true}), mkdir(targetRoot,{recursive:true}), mkdir(store)]);
+  if(crossFilesystem)assert.notEqual((await stat(targetRoot)).dev,(await stat(scratch)).dev,'Cross-filesystem fixture must use different actual devices.');
   await mkdir(stateDir,{recursive:true,mode:0o700});
   await chmod(protectedParent,0o111);
   const files = {'a.txt':Buffer.from('Synthetic browser backup\n'), 'b.bin':Buffer.from([0, 1, 2, 17, 128, 254, 255])};
@@ -299,6 +304,7 @@ if(args[0]==='backup'){
   await nav('备份目标');await page.getByRole('button',{name:'删除目标',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();await page.getByRole('heading',{name:'创建第一个备份目标',exact:true}).waitFor();assert.equal((await app.locals.workflow.targets()).length,0);await noLeaks();
   if(!configurationOnly){for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-copy',name))),expectedHashes[name]);assert((await readdir(store)).some(n=>n.startsWith('gui-')));assert(aclCalls>=6);assert(operationChecks.length>=8);}
   if(httpMode){assert(httpWriteProofs.length>=5);assert(httpWriteProofs.every(p=>p.metadata===undefined&&p.csrf));console.log('Insecure HTTP proof OK: no Web Crypto, no Fetch Metadata; in-memory CSRF protects writes.');}
+  if(crossFilesystem){assert.deepEqual(await readdir(join(targetRoot,'.proxmox-backup-restore')),[]);console.log('Cross-filesystem browser proof OK: distinct real devices, restored file SHA-256, persistent private workspace without operation leftovers.');}
   console.log(configurationOnly?'Configuration browser OK: saved Target credentials, reference-only Tasks, versions, deletes, cross-tab/ACL/admin invalidation, responsive drawers, hover and empty browser storage. File operations intentionally not run.':'Workflow browser OK: actual '+(httpMode?'HTTP':'HTTPS')+' build; saved Target credential reused via FD 3; manual and synthetic encrypted-scheduled backup→snapshots→restore SHA-256; deletion relations; failure redaction and authorization boundaries.');
 
 } catch (error) {
@@ -339,4 +345,5 @@ if(args[0]==='backup'){
   })));
   await chmod(protectedParent,0o700).catch(()=>{});
   await rm(scratch,{recursive:true,force:true});
+  if(targetScratch)await rm(targetScratch,{recursive:true,force:true});
 }

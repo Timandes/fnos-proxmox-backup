@@ -105,7 +105,10 @@ test('task summary uses actual run state and stable detail while hiding arbitrar
     assert.match(failed, /目标已存在/);
     assert(!failed.includes('成功'));
     const crossFilesystem = renderToStaticMarkup(React.createElement(RunSummary, {task:{state:'failed',lastRun:{kind:'restore',state:'failed',detail:'cross_filesystem'}}}));
-    assert.match(crossFilesystem, /同一文件系统/);
+    assert.match(crossFilesystem, /原子发布/);
+    const uncertain = renderToStaticMarkup(React.createElement(RunSummary, {task:{state:"failed",lastRun:{kind:"restore",state:"failed",detail:"publication_uncertain"}}}));
+    assert.match(uncertain, /结果.*待核对/);
+    assert(!uncertain.includes("已回滚"));
     const interrupted = renderToStaticMarkup(React.createElement(RunSummary, {task:{state:'interrupted',lastRun:{kind:'backup',state:'interrupted',detail:'synthetic-secret raw internal error'}}}));
     assert.match(interrupted, /中断/);
     assert(!interrupted.includes('synthetic-secret'));
