@@ -298,6 +298,7 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
   try {
     requirePlatformAndAuthorization(authorize);
     assertRelative(relative);
+    if (relative.split('/').includes('.proxmox-backup-restore')) throw failure('invalid_path');
     const parts = relative.split('/');
     const name = parts.pop();
     root = await openAbsoluteDirectory(rootPath);

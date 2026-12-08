@@ -461,3 +461,11 @@ test('cross-filesystem entry cap refuses a large empty tree without publishing p
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('size_limit',413));
   await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
 });
+
+test('restore rejects reserved private workspace destinations before creating any shared entry', {skip:!linux}, async t=>{
+  const f=await crossFixture(t);await twoFiles(f.restored);
+  for(const relative of ['.proxmox-backup-restore','parent/.proxmox-backup-restore/new','.proxmox-backup-restore/new']){
+    await assert.rejects(subject.publishRestore(f.share,relative,f.restored,permit),errorCode('invalid_path',400));
+    assert.deepEqual(await fs.readdir(f.share),[]);
+  }
+});
