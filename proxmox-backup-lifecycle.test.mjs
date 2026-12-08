@@ -59,6 +59,20 @@ test('uninstall wizard requires an explicit delete choice and offers no retentio
  const item=wizard.flatMap(s=>s.items).find(i=>i.field==='PB_UNINSTALL_CONFIRM');assert.equal(item.type,'radio');assert.equal(item.initValue,undefined);assert.deepEqual(item.options.map(o=>o.value),['delete']);assert(item.rules.some(r=>r.required===true));
 });
 
+test('packaged uninstall hooks are non-destructive no-ops during an application upgrade',async t=>{
+ const f=await fixture(t),metadata=join(f.dir,'cmd');await fs.mkdir(metadata);
+ await fs.mkdir(join(f.env.TRIM_APPDEST,'server'));await fs.copyFile('proxmox-backup-lifecycle.mjs',join(f.env.TRIM_APPDEST,'server/proxmox-backup-lifecycle.mjs'));
+ for(const name of ['uninstall_init','uninstall_callback']){
+  let script=await fs.readFile('packages/proxmox-backup/cmd/'+name,'utf8');script=script.replaceAll('/var/apps/nodejs_v22/target/bin/node',process.execPath);
+  const file=join(metadata,name);await fs.writeFile(file,script,{mode:0o700});
+  const env={PATH:process.env.PATH,...f.env,TRIM_APP_STATUS:'UPGRADE'};delete env.PB_UNINSTALL_CONFIRM;
+  await exec('/bin/bash',[file],{env});
+  for(const key of ['TRIM_PKGVAR','TRIM_PKGETC','TRIM_PKGHOME','TRIM_PKGTMP','TRIM_APPDEST'])assert.equal(await fs.readFile(join(f.env[key],'data'),'utf8'),'synthetic app data');
+  for(const patch of [{TRIM_APPNAME:'another'},{TRIM_APPNAME:undefined},{TRIM_APP_STATUS:undefined},{TRIM_APP_STATUS:'INSTALL'},{TRIM_APP_STATUS:'CONFIG'},{TRIM_APP_STATUS:'UNINSTALL'}])await assert.rejects(exec('/bin/bash',[file],{env:{...env,...patch}}));
+ }
+ for(const n of ['source','restored','pbs'])assert.equal(await fs.readFile(join(f.outside,n),'utf8'),'preserve '+n);
+});
+
 test('cleanup refuses a nested bind mount, including one on the same filesystem',linux,async t=>{
  const f=await fixture(t),mount=join(f.env.TRIM_PKGVAR,'mounted');await fs.mkdir(mount);
  const prefix=process.getuid()===0?[]:['sudo','-n'];

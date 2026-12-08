@@ -95,7 +95,7 @@ CLI 继续通过 FD 3 接收 secret，不进入 argv 或持久环境；固定可
 
 ## 7. 旧 JSON 迁移与升级
 
-升级保留数据，不运行卸载清理路径。首次启动新版读取并校验旧 `tasks.json`/`runs.json`，按规范化的全部非秘密连接字段（含认证身份与 TLS 指纹）归并 Target。为目标生成可编辑通用名称；任务 ID、backupId、来源和已有 Run ID 保持不变，任务改为 targetId。
+升级保留数据，不运行卸载清理路径。fnOS 更新过程中也可能调用 uninstall_init/uninstall_callback；当且仅当应用身份正确且 `TRIM_APP_STATUS=UPGRADE` 时，两钩子须直接成功返回，不要求卸载确认、不删除或创建应用数据。其他非 UNINSTALL 状态不能进入清理。首次启动新版读取并校验旧 `tasks.json`/`runs.json`，按规范化的全部非秘密连接字段（含认证身份与 TLS 指纹）归并 Target。为目标生成可编辑通用名称；任务 ID、backupId、来源和已有 Run ID 保持不变，任务改为 targetId。
 
 旧版本没有持久手动秘密，迁移不能凭空构造凭据：新目标标记未配置，用户在对应目标中配置一次后复用。不得读取用户目录中的现有密钥文件、旧浏览器状态、CLI 缓存或 PBS 服务器凭据来补齐。
 

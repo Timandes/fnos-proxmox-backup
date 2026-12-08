@@ -1,5 +1,9 @@
 #!/bin/bash
 set -eu
+if [[ "${TRIM_APP_STATUS:-}" == UPGRADE ]]; then
+  [[ "${TRIM_APPNAME:-}" == proxmox-backup ]] || exit 1
+  exit 0
+fi
 # target/home/etc/tmp may already have been removed by fnOS. No app imports,
 # lock files, logs or directory creation are allowed at this stage.
 [[ "${TRIM_APPNAME:-}" == proxmox-backup && "${TRIM_APP_STATUS:-}" == UNINSTALL && "${PB_UNINSTALL_CONFIRM:-}" == delete ]] || exit 1

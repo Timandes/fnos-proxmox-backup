@@ -1,5 +1,11 @@
 #!/bin/sh
 set -eu
 umask 077
+# fnOS also invokes the installed uninstall hooks while replacing a package.
+# An upgrade must preserve all application data and needs no delete choice.
+if [ "${TRIM_APP_STATUS:-}" = UPGRADE ]; then
+  [ "${TRIM_APPNAME:-}" = proxmox-backup ] || exit 1
+  exit 0
+fi
 : "${TRIM_APPDEST:?}"
 exec /var/apps/nodejs_v22/target/bin/node "$TRIM_APPDEST/server/proxmox-backup-lifecycle.mjs" uninstall-init
