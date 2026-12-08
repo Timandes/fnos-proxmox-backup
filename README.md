@@ -4,7 +4,7 @@
 
 0.3.3 候选版采用已确认原 demo 布局：左侧导航、中央列表、按操作展开的右侧面板，首页默认收起。管理员先创建备份目标并保存凭据，再创建仅引用该目标的任务。测试连接、手动备份、快照查询和新目录恢复直接复用目标凭据。目标有任务引用时禁止删除；删除任务级联删除其运行记录；可单独删除运行记录并重算最近结果。以上删除均不影响用户文件或 PBS 备份。
 
-HTTP、HTTPS 飞牛入口均可管理和执行操作，管理员/同源校验保留。0.3.3 移除默认测试共享声明，只使用飞牛应用设置中管理员授权的目录，并在每次操作时复核用户 ACL；没有授权时显示指引并禁止文件操作。升级不删除此前已有共享目录或文件。0.3.2 已通过双协议 Linux 及实际 FPK 合成闭环，以及真实 HTTP 桌面目标/任务管理验收；本轮真实设备未读 PBS 密钥或执行远端备份。
+HTTP、HTTPS 飞牛入口均可管理和执行操作，管理员/同源校验保留。0.3.3 移除默认测试共享声明，只使用飞牛应用设置中管理员授权的目录，并在每次操作时复核用户 ACL；没有授权时显示指引并禁止文件操作。升级不删除此前已有共享目录或文件。0.3.3 已通过双协议 Linux 及实际 FPK 合成闭环，并完成真实 HTTP 桌面正常升级、空授权时阻止操作及历史 11 文件 SHA-256 保留验证；本轮真实设备未读 PBS 密钥或执行远端备份。目标/任务管理的真实 HTTP 验收见 0.3.2 记录。
 
 凭据以**明文**保存在应用账户私有 SQLite 中，目录 `0700`、数据库及 journal `0600`；不是加密，不防御 root、应用账户被攻破或离线读取。API 不回显秘密，编辑可保留或显式更换凭据。秘密通过 FD 3 传给固定 CLI，不进入 argv、日志、任务字段或浏览器持久存储。无新增 root 权限、主密钥或解锁流程。多个管理员共享本应用数据。
 
@@ -46,4 +46,4 @@ PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
 
 构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。构建流程不签名、发布或自动部署；0.3.1 的同一测试包已另获授权完成真实设备验收。
 
-[HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
+[授权共享与验收](docs/0.3.3-authorized-shares-acceptance.md) · [HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
