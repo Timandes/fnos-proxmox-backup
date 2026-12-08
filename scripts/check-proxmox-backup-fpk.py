@@ -73,7 +73,7 @@ def read(archive, name):
 with tarfile.open(args.package, "r:*") as package:
     validate(package)
     manifest = dict(tuple(part.strip() for part in line.split("=", 1)) for line in read(package, "manifest").decode().splitlines() if "=" in line)
-    assert manifest["version"] == "0.3.2"
+    assert manifest["version"] == "0.3.3"
     assert manifest["appname"] == "proxmox-backup"
     assert manifest["display_name"] == "Proxmox Backup"
     assert manifest["platform"] == "x86"
@@ -81,7 +81,6 @@ with tarfile.open(args.package, "r:*") as package:
     assert "service_port" not in manifest
     assert json.loads(read(package, "config/privilege"))["defaults"]["run-as"] == "package"
     assert json.loads(read(package, "config/resource")) == {
-        "data-share": {"shares": [{"name": "proxmox-backup/test-data"}]},
         "api-scope": ["trim.file.sharedAccess", "trim.file.userAcl"],
     }
     assert manifest["os_min_version"] == "1.2.0401"

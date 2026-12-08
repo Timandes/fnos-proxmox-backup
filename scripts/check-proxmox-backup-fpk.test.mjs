@@ -31,8 +31,10 @@ for name in ('pb-cli','pb-publish','pb-cleanup'):
  app.append(regular('server/bin/'+name,bytes(elf)+(b'GLIBC_9.99' if name=='pb-cleanup' and option.get('newer_abi') else b''),0o700))
 if option.get('bad_app'):
  name,kind=option['bad_app'];app.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
-manifest='appname=proxmox-backup\nversion=0.3.2\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
-outer=[regular('manifest',manifest),regular('config/privilege','{"defaults":{"run-as":"package"}}'),regular('config/resource',json.dumps({'data-share':{'shares':[{'name':'proxmox-backup/test-data'}]},'api-scope':['trim.file.sharedAccess','trim.file.userAcl']})),regular('cmd/main','#!/bin/sh\n',0o700),regular('ICON.PNG',b'\x89PNG\r\n\x1a\n'),regular('ICON_256.PNG',b'\x89PNG\r\n\x1a\n'),regular('app.tgz',pack(app))]
+manifest='appname=proxmox-backup\nversion=0.3.3\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
+resource={'api-scope':['trim.file.sharedAccess','trim.file.userAcl']}
+if option.get('declared_share'):resource['data-share']={'shares':[{'name':'proxmox-backup/test-data'}]}
+outer=[regular('manifest',manifest),regular('config/privilege','{"defaults":{"run-as":"package"}}'),regular('config/resource',json.dumps(resource)),regular('cmd/main','#!/bin/sh\n',0o700),regular('ICON.PNG',b'\x89PNG\r\n\x1a\n'),regular('ICON_256.PNG',b'\x89PNG\r\n\x1a\n'),regular('app.tgz',pack(app))]
 for name in ('uninstall_init','uninstall_callback'):outer.append(regular('cmd/'+name,'#!/bin/sh\n',0o700))
 if option.get('missing')!='wizard':outer.append(regular('wizard/uninstall',json.dumps([{'stepTitle':'Clear','items':[{'type':'radio','field':'PB_UNINSTALL_CONFIRM','options':[{'label':'Delete','value':'delete'}],'rules':[{'required':True}]}]}])))
 if option.get('bad_outer'):
@@ -94,4 +96,9 @@ test('rejects runtime databases, journals and credential artifacts inside the pa
 
 test('rejects a cleanup helper with a newer runtime ABI than the existing native helpers',async t=>{
  const {fpk}=await fixture(t,{newer_abi:true});assert.notEqual(check(fpk).status,0);
+});
+
+test('rejects an installable package that would create a default test share', async t => {
+  const {fpk}=await fixture(t,{declared_share:true});
+  assert.notEqual(check(fpk).status,0);
 });

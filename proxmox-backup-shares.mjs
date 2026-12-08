@@ -34,7 +34,6 @@ function permission(access) {
 export function createShareProvider({
   socketPath = '/var/run/trim_open_gateway_apiscope.socket',
   getToken = () => process.env.TRIM_API_TOKEN,
-  declaredPaths = () => (process.env.TRIM_DATA_SHARE_PATHS ?? '').split(':').filter(Boolean),
 } = {}) {
   async function call(req, data) {
     let token;
@@ -100,10 +99,8 @@ export function createShareProvider({
   async function list(uid) {
     uid = checkedUid(uid);
     const data = await call('trim.file.getSharedAccessibleFolders', {});
-    let declared;
-    try { declared = declaredPaths(); } catch { throw unavailable(); }
-    if (!data || !Array.isArray(data.paths) || !Array.isArray(declared)) throw unavailable();
-    const roots = [...new Set([...data.paths, ...declared])];
+    if (!data || !Array.isArray(data.paths)) throw unavailable();
+    const roots = [...new Set(data.paths)];
     if (!roots.every(canonical)) throw unavailable();
     const shares = [];
     for (const root of roots) {

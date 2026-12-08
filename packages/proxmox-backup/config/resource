@@ -1,9 +1,4 @@
 {
-  "data-share": {
-    "shares": [
-      { "name": "proxmox-backup/test-data" }
-    ]
-  },
   "api-scope": [
     "trim.file.sharedAccess",
     "trim.file.userAcl"

@@ -6,7 +6,8 @@ import { rm } from 'node:fs/promises';
 import { createShareProvider } from './proxmox-backup-shares.mjs';
 
 const ROOT = '/vol1/shared/synthetic';
-const DECLARED = '/vol2/shared/test-data';
+const OTHER = '/vol2/shared/documents';
+const LEGACY_DECLARED = '/vol1/@appshare/proxmox-backup/test-data';
 const SECRET = 'synthetic-api-token-never-disclose';
 const required = { code: 'authorization_required', status: 403 };
 const unavailable = { code: 'authorization_unavailable', status: 503 };
@@ -44,7 +45,7 @@ async function fixture(t, options = {}) {
   });
   return {
     state,
-    provider: createShareProvider({ socketPath, getToken: () => state.token, declaredPaths: () => state.declared ?? [] }),
+    provider: createShareProvider({ socketPath, getToken: () => state.token }),
   };
 }
 
@@ -53,18 +54,18 @@ async function rejectsWithoutDisclosure(promise, expected) {
     assert.equal(error.code, expected.code);
     assert.equal(error.status, expected.status);
     const text = `${error.stack} ${JSON.stringify(error)}`;
-    for (const forbidden of [SECRET, ROOT, DECLARED, 'server-private-diagnostic']) assert.ok(!text.includes(forbidden));
+    for (const forbidden of [SECRET, ROOT, OTHER, LEGACY_DECLARED, 'server-private-diagnostic']) assert.ok(!text.includes(forbidden));
     return true;
   });
 }
 
-test('lists the union of live and declared shares with deterministic IDs, basename labels and user ACLs', async t => {
-  const { state, provider } = await fixture(t, { declared: [DECLARED, ROOT] });
+test('lists only live authorized shares with deterministic IDs, deduplication and user ACLs', async t => {
+  const { state, provider } = await fixture(t, { paths: [ROOT, OTHER, ROOT] });
   const shares = await provider.list('1000');
   assert.equal(shares.length, 2);
   assert.deepEqual(shares.map(({ label, path, readable, writable }) => ({ label, path, readable, writable })), [
     { label: 'synthetic', path: ROOT, readable: true, writable: true },
-    { label: 'test-data', path: DECLARED, readable: true, writable: true },
+    { label: 'documents', path: OTHER, readable: true, writable: true },
   ]);
   assert.match(shares[0].id, /^share-[a-f0-9]{16}$/);
   assert.notEqual(shares[0].id, shares[1].id);
@@ -75,6 +76,25 @@ test('lists the union of live and declared shares with deterministic IDs, basena
   assert.ok(state.requests.every(request => request.authorization === `Bearer ${SECRET}`));
   assert.ok(state.requests.filter(request => request.body.req === 'trim.file.checkUserACL').every(request => request.body.data.uid === 1000));
   assert.deepEqual(await provider.list(1001), []);
+});
+
+test('legacy declared directories cannot grant access without live administrator authorization', async t => {
+  const previous = process.env.TRIM_DATA_SHARE_PATHS;
+  process.env.TRIM_DATA_SHARE_PATHS = LEGACY_DECLARED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TRIM_DATA_SHARE_PATHS;
+    else process.env.TRIM_DATA_SHARE_PATHS = previous;
+  });
+  const { state, provider } = await fixture(t, { paths: [] });
+  assert.deepEqual(await provider.list(1000), []);
+  await rejectsWithoutDisclosure(provider.authorize(1000, LEGACY_DECLARED, 'read'), required);
+  state.paths = [LEGACY_DECLARED];
+  const [share] = await provider.list(1000);
+  assert.equal(share.path, LEGACY_DECLARED);
+  assert.equal(await provider.authorize(1000, `${LEGACY_DECLARED}/source`, 'read'), true);
+  state.paths = [];
+  await rejectsWithoutDisclosure(provider.resolve(1000, share.id, 'read'), required);
+  await rejectsWithoutDisclosure(provider.authorize(1000, `${LEGACY_DECLARED}/restore`, 'write'), required);
 });
 
 test('resolve refreshes grants and denies revoked shares and access modes without caching', async t => {
@@ -101,13 +121,13 @@ test('authorize checks the actual file ACL, its user, and current root containme
   await rejectsWithoutDisclosure(provider.authorize(1000, ROOT, 'read'), required);
 });
 
-test('missing API token blocks even declared paths and tokens are fetched again on every request', async t => {
-  const { state, provider } = await fixture(t, { declared: [DECLARED] });
+test('missing API token blocks discovery and tokens are fetched again on every request', async t => {
+  const { state, provider } = await fixture(t);
   state.token = '';
   await rejectsWithoutDisclosure(provider.list(1000), unavailable);
   assert.equal(state.requests.length, 0);
   state.token = 'synthetic-rotated-token';
-  assert.equal((await provider.list(1000)).length, 2);
+  assert.equal((await provider.list(1000)).length, 1);
   assert.ok(state.requests.every(request => request.authorization === 'Bearer synthetic-rotated-token'));
 });
 
@@ -120,15 +140,11 @@ test('missing or malformed ACL records deny rather than granting permission', as
   }
 });
 
-test('malformed root paths fail closed, including paths from declaration', async t => {
+test('malformed authorized root paths fail closed', async t => {
   const { state, provider } = await fixture(t);
   for (const invalid of ['relative', '/', `${ROOT}/`, `${ROOT}/../private`, `${ROOT}//child`, `${ROOT}\0child`, 42]) {
     state.paths = [ROOT, invalid];
     await rejectsWithoutDisclosure(provider.list(1000), unavailable);
-    state.paths = [ROOT];
-    state.declared = [invalid];
-    await rejectsWithoutDisclosure(provider.list(1000), unavailable);
-    state.declared = [];
   }
 });
 
@@ -157,7 +173,7 @@ test('API errors, oversized data and unexpected response shapes have stable reda
 });
 
 test('network failures and request timeouts fail closed without disclosing credentials', async t => {
-  const provider = createShareProvider({ socketPath: '/tmp/pb-no-such-api.sock', getToken: () => SECRET, declaredPaths: () => [ROOT] });
+  const provider = createShareProvider({ socketPath: '/tmp/pb-no-such-api.sock', getToken: () => SECRET });
   await rejectsWithoutDisclosure(provider.list(1000), unavailable);
   const fixtureData = await fixture(t);
   fixtureData.state.respond = () => {};
