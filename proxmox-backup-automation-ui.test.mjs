@@ -31,6 +31,7 @@ test('available scheduling requires explicit timezone and a transient dedicated 
   for (const label of ['定时时间','定时时区','定时专用 Token 密钥','启用定时']) assert(html.includes(label));
   const input = name => html.match(new RegExp(`<input\\b[^>]*name="${name}"[^>]*>`))?.[0] ?? '';
   assert.match(input('time'), /type="time"/);
+  for(const [name,label] of [['time','定时时间'],['timeZone','定时时区'],['secret','定时专用 Token 密钥']])assert(input(name).includes('aria-label="'+label+'"'),'required marks must not change the stable accessible field name');
   assert.match(input('timeZone'), /required=""/);
   assert(!/value="[^"]+"/.test(input('timeZone')));
   assert.match(input('secret'), /type="password"/);

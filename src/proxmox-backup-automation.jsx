@@ -61,9 +61,9 @@ export function ScheduleControls({task, target, capability, disabled = false, se
         {reason && <p role="status">{reason}</p>}
         <form method="post" autoComplete="off" aria-label="启用每日定时" onSubmit={onSubmit}>
           <fieldset disabled={busy || !!reason}>
-            <label>定时时间<RequiredMark/><input name="time" type="time" defaultValue="02:00" required /></label>
-            <label>定时时区<RequiredMark/><input name="timeZone" placeholder="例如 Asia/Shanghai 或 UTC" required maxLength="100" /></label>
-            <label>定时专用 Token 密钥<RequiredMark/><input name="secret" type="password" autoComplete="new-password"
+            <label>定时时间<RequiredMark/><input name="time" aria-label="定时时间" type="time" defaultValue="02:00" required /></label>
+            <label>定时时区<RequiredMark/><input name="timeZone" aria-label="定时时区" placeholder="例如 Asia/Shanghai 或 UTC" required maxLength="100" /></label>
+            <label>定时专用 Token 密钥<RequiredMark/><input name="secret" aria-label="定时专用 Token 密钥" type="password" autoComplete="new-password"
               spellCheck={false} autoCapitalize="none" required maxLength="256" /></label>
             <button type="submit">启用定时</button>
           </fieldset>
