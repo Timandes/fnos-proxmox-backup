@@ -1,6 +1,6 @@
 # 表单默认值与数据规模 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 完成用户确认的五项表单与人为限额修正。
 **Architecture:** 后端统一名称校验，任务使用实时授权共享生成默认值；前端保留既有布局。共用文件系统空间检查取代数据总量限额。
@@ -40,5 +40,5 @@
 - [x] 在隔离 Linux 执行，预期旧代码因 size_limit 拒绝合法数据而失败。
 - [x] 流式复制中检查可用空间，CLI 运行中检查暂存卷空间，结束后遍历安全性；实际 ENOSPC/EDQUOT 脱敏。
 - [x] 运行 npm test、npm run build、HTTP/HTTPS 浏览器、隔离 Linux 完整测试；预期全通过（按平台记录 skip）。
-- [ ] 更新当前行为文档，生成正式工具 FPK 并测试解包产物；核对 SHA-256。
-- [ ] 完成一次独立最终审查，修复重要问题；提交、普通推送当前分支并核对 SHA 的 CI。不自动升级真实 NAS。
+- [x] 更新当前行为文档，生成正式工具 FPK 并测试解包产物；核对 SHA-256。
+- [x] 完成一次独立最终审查，修复重要问题；提交、普通推送当前分支并核对 SHA 的 CI。不自动升级真实 NAS。
