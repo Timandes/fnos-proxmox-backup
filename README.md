@@ -46,6 +46,18 @@ PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
 ./scripts/build-proxmox-backup-fpk.sh /absolute/path/fnpack ./out
 ```
 
-构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。构建流程不签名、发布或自动部署；0.3.1 的同一测试包已另获授权完成真实设备验收。
+构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。未签名包仅供测试。传入开发者私钥和证书可构建签名包：
+
+```sh
+./scripts/build-proxmox-backup-fpk.sh /absolute/path/fnpack ./out /absolute/path/developer.key /absolute/path/developer.crt
+```
+
+CI 沿用 pbs-cli 的 `fpk-release` 环境，需在本仓库配置 `FNPACK_KEY_B64`（私钥的 Base64）和 `FNPACK_CERT_B64`（证书的 Base64）。建议环境仅允许受信任分支和 `v*` 标签。
+
+- Push 和 PR：运行双 Node 22 回归，并用固定 SHA-256 的官方 fnpack 1.3.4 构建未签名包、验收实际解包内容。
+- 手动运行 `Isolated checks`：验收通过后构建签名包，将 FPK 和 SHA-256 上传为保留 30 天的 Actions artifact，下载链接显示在运行摘要中。
+- 发布 GitHub Release：验收通过且标签严格等于 manifest 版本（当前为 `v0.3.5`）后，构建签名包并上传 FPK 和 SHA-256 至该 Release；附件已存在则报错，不覆盖。
+
+签名材料仅在临时目录中解码，退出时清理；缺少密钥、签名记录或校验失败均停止上传。签名记录检查不等于独立密码学验签。CI 不自动安装或部署到 NAS。
 
 [0.3.5 表单与规模验收](docs/0.3.5-forms-and-size-acceptance.md) · [跨文件系统恢复与验收](docs/0.3.4-cross-filesystem-acceptance.md) · [授权共享与验收](docs/0.3.3-authorized-shares-acceptance.md) · [HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
