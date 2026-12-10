@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,stat,readFile,chmod,symlink,link,mkdir,writeFile,rename} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+
+const metadata={name:'Synthetic target',host:'backup.example.test',port:8007,datastore:'main',namespace:'files',authMethod:'token',tokenId:'fixture@pbs!desktop',fingerprint:''};
+const secret='synthetic-private-target-secret';
+async function fixture(t){
+  const dir=await mkdtemp(join(tmpdir(),'pb-sqlite-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const {createStateStore}=await import('./proxmox-backup-store.mjs');
+  const store=createStateStore({stateDir:join(dir,'state')});await store.init();
+  t.after(()=>store.close());
+  return {dir,store,createStateStore};
+}
+const taskBody=targetId=>({name:'Synthetic files',shareId:'fixture',source:'docs',targetId});
+const run=(taskId,configurationKey,overrides={})=>({id:randomUUID(),taskId,kind:'backup',trigger:'manual',state:'succeeded',startedAt:'2030-01-01T00:00:00.000Z',finishedAt:'2030-01-01T00:00:01.000Z',configurationKey,...overrides});
+
+test('private target credential persists across reopen but never appears in public projections',async t=>{
+  const {store,dir,createStateStore}=await fixture(t);
+  const target=await store.createTarget({...metadata,secret});
+  const task=await store.createTask(taskBody(target.id));
+  assert.equal(target.credentialConfigured,true);assert.equal(task.targetId,target.id);
+  assert.equal(Object.hasOwn(task,'connection'),false);
+  assert.equal(JSON.stringify([target,task,await store.listTargets(),await store.listTasks()]).includes(secret),false);
+  assert.equal((await store.resolveTask(task.id)).secret,secret);
+  await store.close();
+  const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());
+  assert.equal((await reopened.resolveTarget(target.id)).secret,secret);
+  for(const path of ['state','state/workflow.sqlite'])assert.equal((await stat(join(dir,path))).mode&0o777,path==='state'?0o700:0o600);
+});
+
+test('referenced targets cannot be deleted and deleting a task cascades only its runs',async t=>{
+  const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),b=await store.createTarget({...metadata,name:'Other',secret});
+  const x=await store.createTask(taskBody(a.id)),y=await store.createTask({...taskBody(b.id),name:'Other task'});
+  await store.upsertRun(run(x.id,(await store.resolveTask(x.id)).configurationKey));
+  await store.upsertRun(run(y.id,(await store.resolveTask(y.id)).configurationKey));
+  await assert.rejects(store.deleteTarget(a.id,a.revision),{code:'target_in_use'});
+  await store.deleteTask(x.id,x.expectedRevision);
+  assert.equal((await store.listTasks()).length,1);assert.equal((await store.listRuns(y.id)).length,1);
+  assert.equal((await store.listTargets()).length,2);
+  await store.deleteTarget(a.id,a.revision);assert.equal((await store.listTargets()).length,1);
+});
+
+test('target rename keeps current success, execution changes invalidate it and stale versions fail',async t=>{
+  const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));
+  const resolved=await store.resolveTask(task.id),r=run(task.id,resolved.configurationKey,{targetId:a.id,targetRevision:a.revision,targetName:a.name,targetSummary:'backup.example.test:8007 · main / files'});
+  await store.upsertRun(r);
+  const renamed=await store.updateTarget(a.id,{...metadata,name:'Renamed',expectedRevision:a.revision});
+  assert.equal((await store.listTasks())[0].state,'succeeded');assert.equal(renamed.executionRevision,a.executionRevision);
+  await assert.rejects(store.deleteTarget(a.id,a.revision),{code:'target_changed'});
+  const changed=await store.updateTarget(a.id,{...metadata,name:'Renamed',host:'other.example.test',expectedRevision:renamed.revision});
+  assert.equal((await store.listTasks())[0].state,'idle');assert(changed.executionRevision>renamed.executionRevision);
+  assert.equal((await store.listRuns(task.id))[0].targetName,'Synthetic target');
+  assert.equal((await store.resolveTask(task.id)).secret,secret);
+});
+
+test('deleting the latest matching run recomputes the task result and preserves target credentials',async t=>{
+  const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));
+  const key=(await store.resolveTask(task.id)).configurationKey,first=run(task.id,key),second=run(task.id,key,{state:'failed',detail:'cli_failed',startedAt:'2030-01-02T00:00:00.000Z',finishedAt:'2030-01-02T00:00:01.000Z'});
+  await store.upsertRun(first);await store.upsertRun(second);assert.equal((await store.listTasks())[0].state,'failed');
+  await store.deleteRun(task.id,second.id,(await store.listTasks())[0].expectedRevision);
+  assert.equal((await store.listTasks())[0].lastRun.id,first.id);
+  await store.deleteRun(task.id,first.id,(await store.listTasks())[0].expectedRevision);
+  assert.equal((await store.listTasks())[0].state,'idle');assert.equal((await store.resolveTarget(a.id)).secret,secret);
+});
+
+test('validation and missing references roll back without changing the store',async t=>{
+  const {store}=await fixture(t),a=await store.createTarget({...metadata,name:"x'); DELETE FROM targets;--",secret});
+  await assert.rejects(store.createTask(taskBody(randomUUID())),{code:'target_not_found'});
+  await assert.rejects(store.updateTarget(a.id,{...metadata,authMethod:'password',tokenId:undefined,username:'fixture@pbs',expectedRevision:a.revision}),{code:'credential_missing'});
+  assert.equal((await store.listTargets())[0].name,"x'); DELETE FROM targets;--");assert.equal((await store.resolveTarget(a.id)).secret,secret);
+});
+
+test('private database refuses exposed modes and symbolic or hard links',async t=>{
+  const {store,dir,createStateStore}=await fixture(t);await store.close();
+  const file=join(dir,'state/workflow.sqlite');await chmod(file,0o644);
+  await assert.rejects(createStateStore({stateDir:join(dir,'state')}).init(),{code:'storage_unavailable'});
+  await chmod(file,0o600);await link(file,join(dir,'db-copy'));
+  await assert.rejects(createStateStore({stateDir:join(dir,'state')}).init(),{code:'storage_unavailable'});
+  await rm(join(dir,'db-copy'));await rm(file);await symlink(join(dir,'outside'),file);
+  await assert.rejects(createStateStore({stateDir:join(dir,'state')}).init(),{code:'storage_unavailable'});
+});
+
+
+test('database replacement, disappearance and exposed rollback journals fail closed',async t=>{
+  const {store,dir}=await fixture(t),file=join(dir,'state/workflow.sqlite');
+  await writeFile(file+'-journal','synthetic',{mode:0o644});await chmod(file+'-journal',0o644);
+  await assert.rejects(store.listTargets(),{code:'storage_unavailable'});
+  await rm(file+'-journal');
+  await rename(file,file+'.original');
+  await assert.rejects(store.listTargets(),{code:'storage_unavailable'});
+  await writeFile(file,await readFile(file+'.original'),{mode:0o600});
+  await assert.rejects(store.listTargets(),{code:'storage_unavailable'});
+});
+
+test('unsupported SQLite schema is rejected without resetting data',async t=>{
+  const {store,dir,createStateStore}=await fixture(t),file=join(dir,'state/workflow.sqlite');await store.close();
+  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(file);db.exec('PRAGMA user_version=2');db.close();
+  const before=await readFile(file);
+  await assert.rejects(createStateStore({stateDir:join(dir,'state')}).init(),{code:'storage_unavailable'});
+  assert.deepEqual(await readFile(file),before);
+});
+
+test('directory identity replacement cannot redirect writes',async t=>{
+  const {store,dir}=await fixture(t);await rename(join(dir,'state'),join(dir,'original'));
+  await mkdir(join(dir,'state'),{mode:0o700});
+  await assert.rejects(store.createTarget({...metadata,secret}),{code:'storage_unavailable'});
+});
+
+test('private SQLite denies an independent uid', {skip:process.platform!=='linux'?'Independent uid permission probe requires isolated Linux':false},async t=>{
+  const {store,dir}=await fixture(t);await store.createTarget({...metadata,secret});
+  await chmod(dir,0o755);
+  const {spawnSync}=await import('node:child_process');
+  const args=['-e','require("fs").readFileSync(process.argv[1])',join(dir,'state/workflow.sqlite')];
+  const probe=process.getuid()===0?spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'}):spawnSync('sudo',['-n','-u','nobody',process.execPath,...args],{encoding:'utf8'});
+  assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
+});
+
+test('returning to a previous source does not revive a historical successful configuration',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));
+ await store.upsertRun(run(task.id,(await store.resolveTask(task.id)).configurationKey));
+ let changed=await store.updateTask(task.id,{...taskBody(a.id),source:'other',expectedRevision:task.expectedRevision});
+ changed=await store.updateTask(task.id,{...taskBody(a.id),expectedRevision:changed.expectedRevision});assert.equal(changed.state,'idle');assert.equal(changed.lastRun,undefined);
+});
+test('public list and stale metadata queries do not select stored plaintext secrets',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret});await store.createTask(taskBody(a.id));
+ const {DatabaseSync}=await import('node:sqlite'),prepare=DatabaseSync.prototype.prepare,queries=[];
+ DatabaseSync.prototype.prepare=function(sql){queries.push(sql);return prepare.call(this,sql);};
+ try{await store.listTasks();await store.listTargets();}finally{DatabaseSync.prototype.prepare=prepare;}
+ for(const q of queries.filter(q=>/FROM targets/i.test(q))){assert(!/SELECT\s+\*/i.test(q));assert(!/[, ]secret[, ]/i.test(q.replace(/secret IS NOT NULL/g,'')));}
+});

@@ -1,0 +1,14 @@
+appname=proxmox-backup
+version=0.3.5
+display_name=Proxmox Backup
+desc=Proxmox Backup 目标管理、手动备份、快照与新目录恢复
+maintainer=Timandes
+maintainer_url=https://github.com/Timandes/fnos-proxmox-backup
+distributor=Timandes
+platform=x86
+source=thirdparty
+desktop_uidir=ui
+desktop_applaunchname=proxmox-backup.main
+install_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli
+os_min_version=1.2.0401
+ctl_stop=true

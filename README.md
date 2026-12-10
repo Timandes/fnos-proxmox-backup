@@ -1,13 +1,26 @@
 # Proxmox Backup
 
-飞牛 fnOS 上的第三方 PBS 图形界面。采用 Node.js 22 + Express、React + Vite，计划依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发 PBS 客户端。并非飞牛或 Proxmox 官方产品。
+飞牛 fnOS 上的第三方 PBS 图形界面，并非飞牛或 Proxmox 官方产品。使用 Node.js 22.13+ 内置 SQLite、Express、React/Vite，依赖独立的 [PBS CLI FPK](https://github.com/Timandes/fnos-pbs-client-cli)，不重复分发客户端。包名 `proxmox-backup`，网关前缀 `/app/proxmox-backup`，原创代码采用 [Apache-2.0](LICENSE)。
 
-飞牛应用包名为 `proxmox-backup`，计划使用统一网关前缀 `/app/proxmox-backup`。
+0.3.5 候选版采用已确认原 demo 布局：左侧导航、中央列表、按操作展开的右侧面板，首页默认收起。管理员先创建备份目标并保存凭据，再创建仅引用该目标的任务。测试连接、手动备份、快照查询和新目录恢复直接复用目标凭据。目标有任务引用时禁止删除；删除任务级联删除其运行记录；可单独删除运行记录并重算最近结果。以上删除均不影响用户文件或 PBS 备份。
 
-- [v0.1 规格](docs/proxmox-backup-spec.md)
-- [界面原型](design/proxmox-backup-mockup.svg)
+HTTP、HTTPS 飞牛入口均可管理和执行操作，管理员/同源校验保留。0.3.3 移除默认测试共享声明，只使用飞牛应用设置中管理员授权的目录，并在每次操作时复核用户 ACL；没有授权时显示指引并禁止文件操作。升级不删除此前已有共享目录或文件。0.3.4 已通过源码/实际FPK的双协议及跨设备浏览器闭环，并完成真实HTTP桌面升级、手动备份、快照和跨文件系统新目录恢复；两文件SHA-256一致，同名恢复409且文件不变，历史11测试文件保持。目标/任务管理与空授权验收另见0.3.2/0.3.3记录。
 
-当前是模拟原型，不是可安装 FPK，不接触真实 PBS、CLI、凭据或文件。示例状态随页面刷新重置。
+凭据以**明文**保存在应用账户私有 SQLite 中，目录 `0700`、数据库及 journal `0600`；不是加密，不防御 root、应用账户被攻破或离线读取。API 不回显秘密，编辑可保留或显式更换凭据。秘密通过 FD 3 传给固定 CLI，不进入 argv、日志、任务字段或浏览器持久存储。无新增 root 权限、主密钥或解锁流程。多个管理员共享本应用数据。
+
+升级单向迁移旧 JSON，归并相同目标，保留任务/备份组/历史身份；旧版本没有保存手动秘密，迁移后需在目标中配置一次。失败不部分导入、不重置坏库；私有旧文件保留作迁移备份，不再回读。不要降级后继续写旧 JSON。
+
+卸载必须在向导明确确认，清除应用专属 var/etc/home/tmp 中的配置、目标凭据、任务、记录、日志、缓存和内部暂存；取消卸载不清理，升级保留数据。用户源文件、恢复至共享的新目录、PBS 数据均保留。停止服务或清理失败会报错，拒绝假装完成。0.3.1 已通过真实 fnOS 卸载取消/清除及同包重装空状态验收，源文件、恢复文件与 PBS 快照保持。
+
+文件操作只支持 Linux，并逐次检查飞牛共享授权及当前管理员 ACL。不设固定备份大小或文件数量上限，暂存与恢复发布检查实际可用空间；拒绝越界、链接和特殊文件。恢复支持跨文件系统，目标必须是尚不存在的新目录，经 `RENAME_NOREPLACE` 原子发布，不覆盖；跨卷时目标父目录会保留应用所有的 0700 私有工作目录，仅清理本次 payload，不按共享路径递归删除。发布回执丢失时报告结果待核对，不声称回滚；暂存监测不是硬磁盘配额。使用 TLS，系统 CA 或独立核对的 SHA-256 指纹，无跳过验证选项；当前未启用客户端备份加密。连接测试只证明能查询指定命名空间，不代表有写入/恢复权限。
+
+**生产定时保持不可用**，本轮不集成真实调度。既有隔离调度测试仍要求独立受保护凭据服务、权威最小权限和管理员核验；不能用目标明文凭据绕过。无保留清理、覆盖恢复、VM 或多引擎。
+
+目标名称留空时使用“服务器地址:端口号”，任务名称留空时使用“备份”加授权共享目录名。必填字段标注星号；连接测试失败可打开对应 PBS 的 HTTPS 管理页。空间不足时中止并清理本次未发布暂存，预留可用空间余量为文件系统容量的 1%，最多 256 MiB；运行时检查不等于硬配额。CLI 输出、请求大小与执行超时保护仍保留。
+
+服务以 package 账户运行，只监听私有 Unix Socket（`0600`）；网关 umask `0177`，CLI 子进程 `0077`。fnOS 至少 1.2.0401，依赖应用仍为 `nodejs_v22:cn.timandes.fnos.pbs-cli`。Node 22 内 `node:sqlite` 仍为实验性 API；不支持的运行时明确报错，无第三方驱动/系统 SQLite 回退或隐式下载。
+
+开发与本地只读预览：
 
 ```sh
 npm ci
@@ -16,4 +29,23 @@ npm test
 npm start
 ```
 
-本地访问 http://127.0.0.1:4173。原创代码采用 [Apache-2.0](LICENSE)。
+本地 HTTP 4173 仅展示只读预览，不调用 CLI 或 PBS。正式交互支持 HTTP/HTTPS 飞牛管理员入口；HTTP 的浏览器到 NAS 链路不加密，NAS 到 PBS 仍验证 TLS。配置浏览器验收只使用本机合成服务：
+
+```sh
+npm ci --prefix scripts/browser-tools
+scripts/browser-tools/node_modules/.bin/playwright install chromium
+PB_PLAYWRIGHT_MODULE="$PWD/scripts/browser-tools/node_modules/playwright" \
+  node scripts/check-proxmox-backup-workflow-browser.mjs "$PWD" --configuration-only
+```
+
+隔离 Linux 上去掉 `--configuration-only`，运行目标保存、任务引用、备份→快照→恢复、逐文件 SHA-256、失败和删除关系验收；增加 `--http` 验证非 localhost 的普通 HTTP，默认同时保留 HTTPS 回归。Linux push CI 覆盖 Node `22.13.0` 与最新 `22`。开发工具不进入 FPK。
+
+使用 Linux x86-64、Node 22、C 编译器、Python 3 和官方 fnpack 构建未签名测试包：
+
+```sh
+./scripts/build-proxmox-backup-fpk.sh /absolute/path/fnpack ./out
+```
+
+构建会测试、打包并安全回读；隔离 CI 还对实际解包产物重复后端/浏览器/卸载测试。构建流程不签名、发布或自动部署；0.3.1 的同一测试包已另获授权完成真实设备验收。
+
+[0.3.5 表单与规模验收](docs/0.3.5-forms-and-size-acceptance.md) · [跨文件系统恢复与验收](docs/0.3.4-cross-filesystem-acceptance.md) · [授权共享与验收](docs/0.3.3-authorized-shares-acceptance.md) · [HTTP 入口与验收](docs/0.3.2-http-acceptance.md) · [当前设计](docs/superpowers/specs/2026-12-07-target-lifecycle-design.md) · [0.3.x 分层与真机验收](docs/0.3.0-target-lifecycle-acceptance.md) · [原始界面基准](design/proxmox-backup-mockup.svg)。历史记录：[手动闭环](docs/manual-workflow-acceptance.md)、[0.2.0](docs/first-version-integrated-acceptance.md)、[0.2.1 UI](docs/ui-redesign-acceptance.md)、[0.2.2 真机与重启](docs/0.2.2-real-device-acceptance.md)。旧版真机结论不代表本版验证。
