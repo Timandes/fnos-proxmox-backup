@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -34,6 +35,21 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             scripts/browser-tools/package-lock.json
+      - name: Validate package version consistency
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          const versions = readFileSync('packages/proxmox-backup/manifest', 'utf8').split(/\r?\n/).filter(line => /^version\s*=/.test(line)).map(line => line.split('=')[1].trim());
+          assert.equal(versions.length, 1, 'FPK manifest must define exactly one version');
+          const [version] = versions;
+          assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+          const metadata = JSON.parse(readFileSync('package.json', 'utf8'));
+          const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+          assert.equal(metadata.version, version, 'npm and FPK versions must match');
+          assert.equal(lock.version, version, 'lockfile and FPK versions must match');
+          assert.equal(lock.packages[''].version, version, 'lockfile root and FPK versions must match');
+          JS
       - run: npm ci
       - run: npm run build
       - name: Backend, gateway, UI and native helper regressions
@@ -95,6 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
