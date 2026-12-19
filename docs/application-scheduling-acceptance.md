@@ -4,9 +4,9 @@
 
 环境为 Linux x86-64、普通 SSH UID 1000、Node 22.23.5 与最低 22.13.0；node-cron 4.6.0、Playwright 1.65.2、官方 fnpack 1.3.4（工具 SHA-256 `f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`）。未确认设备当前 fnOS 发行版本。没有 sudo、系统依赖安装、全局安装或用户配置变更。
 
-源码基线为 `000ca2d944a4b7984fe6bda5ca8d537dc11c13c0`，加本任务变更；88 个代码/测试/锁文件的排序哈希清单摘要为 `17330333e8de355276a3446180dcd7dba82b4fa0c40a1c5549d4a80982426320`。逐文件清单、原始输出和截图保存在本工作树 `.superpowers/sdd/2026-12-19-application-scheduling/task-12-logs/`；最终提交与此代码清单逐字节核对。
+源码基线为 `000ca2d944a4b7984fe6bda5ca8d537dc11c13c0`，加本任务变更；88 个代码/测试/锁文件的排序哈希清单摘要为 `17330333e8de355276a3446180dcd7dba82b4fa0c40a1c5549d4a80982426320`。实施提交为 `435bcbd1c062bebdde15eb9a4e2891f819a6bd1f`，其代码与此清单逐字节核对。逐文件清单、最终原始日志和真实截图归档在本工作树的本机未跟踪目录 `.superpowers/evidence/2026-12-19-application-scheduling/`；该目录被 Git 忽略，不随提交或 clone 分发，clone 后请按下方命令重新生成验收证据。
 
-最终测试 FPK SHA-256 为 `56f429e8f1d6b0a8bd995b787afc2be8edb9678a92caf56515e29445ba88252a`，内部 app.tgz 为 `88fd81a7947c4eba4da39c51346f3a2f2bb95f675896117c12d86bd5cf6e4750`。29 个生产模块、3 个真实构建资产与受测源码构建逐字节相同；包内不补源码模块、node_modules 或根 package.json。最终客户端资产为 `index-CRa_YLC2.js`。前一候选包 `2564d8db492f16a6399f669e9cbd0a5b8aba3dc3724cf92e558a31aa8d59b2f5` 在真实 HTTP 验收失败，已淘汰；Task11 的包也不能代表当前客户端修复。
+测试 FPK 的本机未跟踪路径为 `.superpowers/evidence/2026-12-19-application-scheduling/proxmox-backup-0.1.0-unsigned.fpk`；它只从授权 NAS 私有测试目录复制并在本机校验，没有加入 Git 或发布。最终测试 FPK SHA-256 为 `56f429e8f1d6b0a8bd995b787afc2be8edb9678a92caf56515e29445ba88252a`，内部 app.tgz 为 `88fd81a7947c4eba4da39c51346f3a2f2bb95f675896117c12d86bd5cf6e4750`。29 个生产模块、3 个真实构建资产与受测源码构建逐字节相同；包内不补源码模块、node_modules 或根 package.json。最终客户端资产为 `index-CRa_YLC2.js`。前一候选包 `2564d8db492f16a6399f669e9cbd0a5b8aba3dc3724cf92e558a31aa8d59b2f5` 在真实 HTTP 验收失败，已淘汰；Task11 的包也不能代表当前客户端修复。
 
 复现命令（从源码根执行，文件和进程均由脚本创建）：
 
