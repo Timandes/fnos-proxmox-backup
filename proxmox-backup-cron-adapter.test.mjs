@@ -103,3 +103,15 @@ test('unavailable_rules_and_invalid_engine_contract_fail_explicitly', async () =
   assert.throws(() => broken.next(cronSchedule('* * * * *'), Date.now()), { code: 'schedule_unavailable' });
   broken.close();
 });
+
+test('registration has no random delay or framework overlap gate and tolerates lateness for executor deadline',()=>{
+  let options;
+  const adapter=subject.createCronAdapter({cron:{createTask(expression,callback,value){options=value;return {
+    timeMatcher:{getNextMatch:date=>new Date(date.getTime()+1000)},start(){},stop(){},destroy(){},
+  };}}});
+  adapter.register(cronSchedule('* * * * * *'),()=>{});
+  assert.equal(options.maxRandomDelay,0);
+  assert.equal(options.noOverlap,false);
+  assert.equal(options.missedExecutionTolerance,Number.MAX_SAFE_INTEGER);
+  adapter.close();
+});

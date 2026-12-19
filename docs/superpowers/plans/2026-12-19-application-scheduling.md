@@ -228,7 +228,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   ```
 - [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-scheduler.test.mjs proxmox-backup-scheduler-integration.test.mjs`，新隔离 IPC 行为 FAIL。
 - [ ] **Step 3: 实现短调度回调。** fork 内仅注册启用 backup，使用 node-cron，不运行操作或等待执行结果。scheduledAt/triggeredAt 来自框架上下文；N 从同一 adapter 对 S 计算。显式配置 `maxRandomDelay:0`，不借 noOverlap 执行任务级冲突；missedExecutionTolerance 设为足够覆盖本次预算的框架容忍（固定 Number.MAX_SAFE_INTEGER，由框架仍按相邻间隔封顶），执行器以已定 deadline 拒绝过期，不新增 1 秒/60 秒业务阈值。IPC 发送失败明确记非秘密故障，不无限缓存触发，不把旧版本重新注册。
-- [ ] **Step 4: 验证消费与重启。** `restart_registers_only_future_occurrences`、`replayed_trigger_does_not_replace_itself`、`fold_repeated_hour_each_minute_runs_once`、`wall_clock_rollback_does_not_replay`：checkpoint 使用 UTC 高水位和同一计划版本的当地时刻高水位，不能仅比较“上一个 localKey 是否相等”。保存后 sync 新版本；关闭只 destroy 注册并通知执行器取消未启动自动项。调度子进程退出后管理层报告异常、重新握手同步未来注册，不补跑宕机时段；运行 Step 2 命令 PASS。
+- [ ] **Step 4: 验证消费与重启。** `restart_registers_only_future_occurrences`、`replayed_trigger_does_not_replace_itself`、`fold_repeated_hour_each_minute_runs_once`、`wall_clock_rollback_does_not_replay`：checkpoint 使用 UTC 高水位和同一计划版本的当地时刻高水位，不能仅比较“上一个 localKey 是否相等”。保存后 sync 新版本；关闭只 destroy 注册并通知执行器取消未启动自动项。调度子进程退出后管理层报告异常，以有界退避持续重新握手同步未来注册，不补跑宕机时段；不设每 start 仅重启一次的生命周期上限，最多一个重启 timer/child，退避上限30秒，健康稳定后重置，stop 必须取消待重启并防旧回调复活。每端点最多256个短受理在途为私有 IPC 资源边界，非执行并发/持久队列上限；溢出必须以固定 code 与 task/version/occurrence 明确报告，不静默丢弃、改 enabled 或缓存重试。运行 Step 2 命令 PASS。
 - [ ] **Step 5: 提交。** `git commit -m "feat: dispatch schedules from an isolated cron process"`。
 
 ## Task 9：工作流、异步 API 与服务生命周期接线

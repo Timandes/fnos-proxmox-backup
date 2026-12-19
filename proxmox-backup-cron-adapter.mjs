@@ -53,7 +53,8 @@ export function createCronAdapter({ cron = defaultCron } = {}) {
   function matcherTask(schedule, callback = () => {}) {
     open();
     const { expression, timeZone } = compileSchedule(schedule);
-    const task = cron.createTask(expression, callback, { timezone: timeZone });
+    const task = cron.createTask(expression, callback, { timezone: timeZone, maxRandomDelay: 0, noOverlap: false,
+      missedExecutionTolerance: Number.MAX_SAFE_INTEGER });
     if (typeof task?.timeMatcher?.getNextMatch !== 'function' || typeof task.start !== 'function'
         || typeof task.stop !== 'function' || typeof task.destroy !== 'function') {
       task?.destroy?.();
