@@ -20,16 +20,9 @@ function createWorkflow({ stateDir, cliPath, shares, clock = Date.now, timeout =
   queries ??= createQueryManager({ stateDir: stateDir && join(stateDir, "query-sessions"), getRuntime });
   const operationRuntime = async (plan) => {
     const runtime = await getRuntime(plan);
-    if (plan.taskType) {
-      let version;
-      try {
-        version = await queries.execute({ query: "version", trustedCliPath: runtime.cliPath }, { timeout: 2500 });
-      } catch {
-        fail("cli_unavailable", 503);
-      }
-      if (version.state !== "ready") fail("cli_unavailable", 503);
-    }
-    return runtime;
+    // Version checks execute within the business Run group, never during
+    // trusted runtime lookup or runId-only recovery/publication cleanup.
+    return plan.taskType ? {...runtime,checkCliVersion:true} : runtime;
   };
   processes ??= createRunProcessManager({ stateDir, getRuntime: operationRuntime });
   const executor = createExecutor({ store, cronAdapter: adapter, processes, shares, clock });

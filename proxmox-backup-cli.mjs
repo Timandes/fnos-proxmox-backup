@@ -1,3 +1,4 @@
+import {execFile} from 'node:child_process';
 import {spawnCli} from './proxmox-backup-process.mjs';
 import {chmod,mkdir,mkdtemp,realpath,rm,lstat,opendir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -30,6 +31,35 @@ export function startBudgetTimer(remainingMs,onExpired) {
     timer=setTimeout(arm,Math.max(1,Math.min(left,2147483647)));
   };
   arm();return ()=>{cancelled=true;clearTimeout(timer);};
+}
+
+// Used only inside an owned worker group. Return a bounded public category,
+// never arbitrary CLI output, while the group's supervisor proves OS exit.
+export function readCliVersion(cliPath,{signal,remainingMs}={}) {
+  if(signal?.aborted)return Promise.resolve({state:'failed'});
+  if(!(remainingMs()>0))return Promise.resolve({state:'timeout'});
+  return new Promise(resolve=>{
+    let stopped;
+    const child=execFile(cliPath,['version','--output-format','json'],{
+      env:{LC_ALL:'C'},killSignal:'SIGKILL',maxBuffer:16*1024,
+    },(error,stdout)=>{
+      cancelDeadline();
+      signal?.removeEventListener('abort',abort);
+      if(stopped)return resolve({state:stopped});
+      if(error)return resolve({state:error.code==='ENOENT'?'missing':error.code==='EACCES'?'not-executable':'failed'});
+      try{
+        const {version,release}=JSON.parse(stdout).client;
+        if(typeof version!=='string'||!/^\d{1,4}\.\d{1,4}$/.test(version)||typeof release!=='string'||!/^\d{1,8}$/.test(release))throw Error();
+        const value=version+'.'+release;
+        resolve({state:value==='4.0.11'?'ready':'unsupported',version:value});
+      }catch{resolve({state:'failed'});}
+    });
+    const stop=state=>{stopped??=state;child.kill('SIGKILL');};
+    const abort=()=>stop('failed');
+    signal?.addEventListener('abort',abort,{once:true});
+    const cancelDeadline=startBudgetTimer(remainingMs,()=>stop('timeout'));
+    if(signal?.aborted)abort();
+  });
 }
 
 export async function runCli(cliPath,args,connection,{credential,signal,remainingMs,json=false,monitorPath,cwd,tempDir}={}){

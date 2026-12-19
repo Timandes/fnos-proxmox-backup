@@ -1,6 +1,5 @@
 import { readFileSync, writeSync } from "node:fs";
-import { execFile } from "node:child_process";
-import { runCli, startBudgetTimer } from "./proxmox-backup-cli.mjs";
+import { runCli, readCliVersion, startBudgetTimer } from "./proxmox-backup-cli.mjs";
 import { parseConnection, testConnection } from "./proxmox-backup-connection.mjs";
 const send = (outcome) => writeSync(4, JSON.stringify(outcome) + "\n");
 try {
@@ -9,19 +8,11 @@ try {
   const cancel = startBudgetTimer(remainingMs, () => controller.abort());
   try {
     const { workRoot } = plan.runtime;
-    const cliPath = plan.trustedCliPath ?? plan.runtime.cliPath;
+    const cliPath = plan.runtime.cliPath;
     let result;
-    if (plan.query === "version") result = await new Promise((resolve) => execFile(cliPath, ["version", "--output-format", "json"], { env: { LC_ALL: "C" }, timeout: Math.max(1, Math.ceil(remainingMs())), killSignal: "SIGKILL", maxBuffer: 16384 }, (error, stdout) => {
-      if (error) return resolve({ state: error.code === "ENOENT" ? "missing" : error.code === "EACCES" ? "not-executable" : error.killed ? "timeout" : "failed" });
-      try {
-        const { version, release } = JSON.parse(stdout).client;
-        if (!/^\d{1,4}\.\d{1,4}$/.test(version) || !/^\d{1,8}$/.test(release)) throw Error();
-        const v = version + "." + release;
-        resolve({ state: v === "4.0.11" ? "ready" : "unsupported", version: v });
-      } catch {
-        resolve({ state: "failed" });
-      }
-    }));
+    if (plan.query === "version") result = await readCliVersion(cliPath,{
+      signal:controller.signal,remainingMs,
+    });
     else {
       const c = parseConnection({ ...plan.connection, secret: plan.credential });
       if (!c) throw Error();

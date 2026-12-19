@@ -138,3 +138,55 @@ test("startup cleanup runtime lookup works when current CLI version is unsupport
   assert(contexts.length);
   assert(contexts.every((plan) => Object.keys(plan).length === 1 && plan.runId === "previous-boot"));
 });
+
+async function holdFirstVersionWithDescendant(f) {
+  const original = await readFile(f.cliPath, 'utf8');
+  const childCode = `import {appendFileSync} from 'node:fs';setInterval(()=>appendFileSync(${JSON.stringify(join(f.store,'version-ticks'))},'x'),20);`;
+  const holding = `
+if(a[0]==='version'&&!existsSync(join(store,'version-once'))){
+ writeFileSync(join(store,'version-once'),'1');
+ const {spawn}=await import('node:child_process');
+ const child=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(childCode)}],{stdio:'ignore'});
+ writeFileSync(join(store,'version-pids.json'),JSON.stringify([process.pid,child.pid]));
+ await new Promise(()=>setInterval(()=>{},1000));
+}
+if(a[0]==='backup'){
+ const ids=JSON.parse(readFileSync(join(store,'version-pids.json'),'utf8'));
+ const live=ids.filter(pid=>{try{process.kill(pid,0);return true;}catch{return false;}});
+ writeFileSync(join(store,'backup-saw-old.json'),JSON.stringify(live));
+}
+`;
+  await writeFile(f.cliPath,original.replace("if(a[0]==='version'){",holding+"if(a[0]==='version'){"));
+  const end=Date.now()+5000;
+  return async()=>{
+    while(Date.now()<end){
+      try {const ids=JSON.parse(await readFile(join(f.store,'version-pids.json'),'utf8'));assert.equal(ids.length,2);return ids;}
+      catch(error){if(error.code!=='ENOENT')throw error;await new Promise(r=>setTimeout(r,10));}
+    }
+    assert.fail('Version CLI and its descendant did not start');
+  };
+}
+const pidGone=pid=>{try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}};
+
+test('Run deadline reaps version CLI and descendants before terminal state releases capacity',linux,async t=>{
+  const f=await fixture(t),w=f.workflow,source=await task(f,{execution:{timeoutSeconds:1,overlapPolicy:'skip'}});
+  const started=await holdFirstVersionWithDescendant(f),accepted=await w.run(1000,source.id,{}),ids=await started();
+  const run=await completed(w,accepted);
+  assert.equal(run.state,'timed_out');
+  assert(ids.every(pidGone),'Run became terminal while version CLI descendants were still alive');
+  const ticks=await readFile(join(f.store,'version-ticks'),'utf8');
+  await new Promise(r=>setTimeout(r,100));
+  assert.equal(await readFile(join(f.store,'version-ticks'),'utf8'),ticks);
+  await assert.rejects(access(join(f.store,'last-argv.json')));
+});
+
+test('replace reaps old version group before replacement actually starts backup',linux,async t=>{
+  const f=await fixture(t),w=f.workflow,source=await task(f,{execution:{timeoutSeconds:10,overlapPolicy:'replace'}});
+  await writeFile(join(f.root,'payload'),'replace version ownership');
+  const started=await holdFirstVersionWithDescendant(f),old=await w.run(1000,source.id,{}),ids=await started();
+  const replacement=await completed(w,await w.run(1000,source.id,{}));
+  assert.equal(replacement.state,'succeeded');
+  assert.deepEqual(JSON.parse(await readFile(join(f.store,'backup-saw-old.json'),'utf8')),[]);
+  assert(ids.every(pidGone));
+  assert.equal((await w.getRun(source.id,old.id)).state,'cancelled');
+});
