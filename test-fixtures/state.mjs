@@ -6,7 +6,7 @@ import {validateTask} from '../proxmox-backup-model.mjs';
 export async function createTask(workflow,body,secret='synthetic-one-operation-secret'){
  const {connection,...fields}=body;
  const target=await workflow.createTarget(1000,{name:'Synthetic repository',...connection,secret});
- return workflow.create(1000,{...fields,targetId:target.id});
+ return workflow.create(1000,{name:fields.name,type:'backup',config:{shareId:fields.shareId,source:fields.source},targetId:target.id,...Object.fromEntries(Object.entries(fields).filter(([k])=>!['name','shareId','source'].includes(k)))});
 }
 export async function updateTask(workflow,id,body){
  const {connection,...fields}=body,old=(await workflow.list()).find(t=>t.id===id);

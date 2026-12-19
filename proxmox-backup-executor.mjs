@@ -7,10 +7,10 @@ import {fail} from './proxmox-backup-model.mjs';
 export function createExecutor({store,cronAdapter,processes,shares,clock=Date.now,monotonicNow=()=>performance.now()}){
  const now=typeof clock==='function'?clock:()=>clock.now();
  const later=clock.setTimeout?.bind(clock)??setTimeout,clear=clock.clearTimeout?.bind(clock)??clearTimeout;
- const entries=new Map(),resources=new Map();let recovery,backgroundError,closed=false,tail=Promise.resolve();
+ const entries=new Map(),resources=new Map(),pending=new Set(),launches=new Set();let recovery,backgroundError,closed=false,tail=Promise.resolve();
  const iso=()=>new Date(now()).toISOString();
  function serial(fn){const p=tail.then(fn);tail=p.catch(()=>{});return p;}
- function background(promise){void promise.catch(()=>{backgroundError??='storage_unavailable';});}
+ function background(promise,launch=false){pending.add(promise);if(launch)launches.add(promise);void promise.catch(()=>{backgroundError??='storage_unavailable';}).finally(()=>{pending.delete(promise);launches.delete(promise);});}
  function recover(){
   return recovery??=(async()=>{
    const results=await processes.recover();
@@ -85,7 +85,7 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
     if(e.timeoutPending||e.decision||!(remaining(e)>0)){
      e.decision??={state:'timed_out',detail:'cli_timeout'};
      await settle(e,e.decision); // No process was created for this claim.
-    }else background(launch(e));
+    }else background(launch(e),true);
    }else{
     e.phase='queued';
     if(e.timeoutPending)expire(e);
@@ -162,7 +162,14 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
  async function stop(){
   closed=true;await recovery;
   await serial(async()=>{for(const e of [...entries.values()]){if(e.phase==='queued')await settle(e,{state:'cancelled',detail:'operation_interrupted'});else requestStop(e,'interrupted','operation_interrupted');}});
-  await processes.close();await tail;
+  // Cancel launch controllers before retiring the manager. A launch may still
+  // be in preflight, before the manager has a reservation to close.
+  while(launches.size)await Promise.allSettled([...launches]);
+  await processes.close();
+  while(pending.size)await Promise.allSettled([...pending]);
+  await serial(async()=>{for(const e of [...entries.values()])if(e.provenExit)await completed(e,{state:'failed',detail:'operation_interrupted'});});
+  await tail;
+  if(entries.size)fail('workflow_unavailable',503);
  }
  return {submit,configurationChanged,scheduleDisabled,settingsChanged,recover,stop};
 }

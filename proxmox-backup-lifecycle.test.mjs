@@ -75,7 +75,8 @@ test('packaged uninstall hooks are non-destructive no-ops during an application 
 
 test('cleanup refuses a nested bind mount, including one on the same filesystem',linux,async t=>{
  const f=await fixture(t),mount=join(f.env.TRIM_PKGVAR,'mounted');await fs.mkdir(mount);
- const prefix=process.getuid()===0?[]:['sudo','-n'];
+ if(process.getuid()!==0){t.skip('Requires an isolated root runner for mount capability');return;}
+ const prefix=[];
  try{await exec(prefix[0]??'mount',[...prefix.slice(1),...(prefix.length?['mount']:[]),'--bind',f.outside,mount]);}
  catch{t.skip('Isolated runner does not permit a synthetic bind mount');return;}
  try{
@@ -88,7 +89,8 @@ test('cleanup refuses a nested bind mount, including one on the same filesystem'
 
 
 test('cleanup refuses a bind mount on an application root before touching any sentinels',linux,async t=>{
- const f=await fixture(t),prefix=process.getuid()===0?[]:['sudo','-n'];
+ if(process.getuid()!==0){t.skip('Requires an isolated root runner for mount capability');return;}
+ const f=await fixture(t),prefix=[];
  try{await exec(prefix[0]??'mount',[...prefix.slice(1),...(prefix.length?['mount']:[]),'--bind',f.outside,f.env.TRIM_PKGVAR]);}catch{t.skip('Isolated runner does not permit synthetic root bind mount');return;}
  try{let stopped=false;const {uninstallApplication}=await import('./proxmox-backup-lifecycle.mjs');await assert.rejects(uninstallApplication({env:f.env,mappingBase:f.base,helperPath:resolve('bin/pb-cleanup'),stopService:async()=>{stopped=true;}}),{code:'uninstall_failed'});assert.equal(stopped,false);for(const n of ['source','restored','pbs'])assert.equal(await fs.readFile(join(f.outside,n),'utf8'),'preserve '+n);}
  finally{await exec(prefix[0]??'umount',[...prefix.slice(1),...(prefix.length?['umount']:[]),f.env.TRIM_PKGVAR]);}

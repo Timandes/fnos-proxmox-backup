@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -49,13 +49,14 @@ process.exitCode = Number(process.argv[1].endsWith('failure.mjs'));
 });
 
 test('production entry keeps its Unix socket at 0600 and rejects anonymous requests', {
-  skip: process.getuid?.() === 0 ? 'The production entry deliberately rejects root.' : false,
+  skip: process.platform!=='linux'?'Production supervisor requires Linux':process.getuid?.() === 0 ? 'The production entry deliberately rejects root.' : false,
 }, async (t) => {
   // macOS TMPDIR can exceed the Unix socket path length limit.
   const dir = await mkdtemp('/tmp/pb-socket-test-');
+  await mkdir(join(dir,'var'),{mode:0o700});
   const socketPath = join(dir, 'proxmox-backup.sock');
   const child = spawn(process.execPath, [new URL('./proxmox-backup-gateway.mjs', import.meta.url).pathname], {
-    env: {...process.env, TRIM_APPDEST: dir}, stdio: ['ignore', 'ignore', 'pipe'],
+    env: {...process.env, TRIM_APPDEST: dir,TRIM_PKGVAR:join(dir,'var')}, stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });

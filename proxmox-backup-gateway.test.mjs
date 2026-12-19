@@ -1,4 +1,5 @@
-import {test} from 'node:test';
+import {test as nativeTest} from 'node:test';
+const test=(name,fn)=>nativeTest(name,{skip:process.platform!=='linux'?'Gateway query supervisor integration requires Linux':false},fn);
 import assert from 'node:assert/strict';
 import {createServer, request} from 'node:http';
 import {once} from 'node:events';
@@ -16,11 +17,13 @@ async function fixture(t, script, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'pb-tdd-'));
   const cliPath = join(dir, 'proxmox-backup-client');
   if (script !== null) await writeFile(cliPath, '#!/bin/sh\n' + script + '\n', { mode: options.mode ?? 0o700 });
-  const server = createServer(createGatewayApp({cliPath, stateDir:join(dir,'state'), timeout: options.timeout}));
+  const app=createGatewayApp({cliPath,stateDir:join(dir,'state'),timeout:options.timeout});
+  const server=createServer(app);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
+    await app.locals.workflow.close();
     await rm(dir, {recursive: true, force: true});
   });
   return (path, headers = admin, method = 'GET', body) => new Promise((resolve, reject) => {

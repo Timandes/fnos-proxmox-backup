@@ -39,7 +39,7 @@ test('legacy_null_uid_binds_only_on_explicit_manual_or_enable',async t=>{
  const other=await f.task();const enabled=await f.store.saveSchedule(other.id,schedule,{executionUid:0,expectedRevision:other.expectedRevision});assert.equal(enabled.executionUid,0);assert.equal(enabled.schedule.enabled,true);
 });
 test('skip_and_invalid_replacement_leave_active_run_untouched',async t=>{
- const f=await fixture(t),task=await f.task(),first=(await f.admit(task)).run;await f.store.claimRun(first.id,{now});assert.equal((await f.admit(task)).run.state,'skipped');
+ const f=await fixture(t),task=await f.task(),first=(await f.admit(task)).run;await f.store.claimRun(first.id,{now});const skipped=(await f.admit(task)).run;assert.equal(skipped.state,'skipped');assert.equal(skipped.previousRunId,first.id);
  await assert.rejects(f.admit(task,{}, {executionUid:2}),{code:'execution_uid_changed'});assert.equal((await f.store.getRun(task.id,first.id)).state,'running');
 });
 test('stale_completion_does_not_overwrite_success',async t=>{

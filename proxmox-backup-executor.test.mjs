@@ -14,12 +14,12 @@ test('limit_2_to_1_keeps_running',async t=>{const f=await fixture(t,createExecut
 test('manual_crosses_next_slot_then_uses_overlap_policy',async t=>{const f=await fixture(t,createExecutor),a=await f.task({scheduled:true});await f.advance(540000);const r=await f.executor.submit(f.request(a));await flush();assert.equal(Date.parse(r.deadlineAt)-Date.parse(r.requestedAt),600000);await f.advance(60000);const auto=await f.executor.submit(f.request(a,'schedule'));assert.equal(auto.state,'skipped');assert.equal(f.handles[0].reason,undefined);});
 test('disable_cancels_only_unstarted_scheduled',async t=>{const f=await fixture(t,createExecutor);await f.store.saveSettings({scheduledConcurrency:1});const a=await f.task({scheduled:true}),b=await f.task({scheduled:true}),c=await f.task({scheduled:true});const active=await f.executor.submit(f.request(a,'schedule'));const queued=await f.executor.submit(f.request(b,'schedule'));const manual=await f.executor.submit(f.request(c));await flush();for(const task of [a,b,c])await f.executor.scheduleDisabled(task.id);assert.equal((await f.store.getRun(a.id,active.id)).state,'running');await until(async()=>(await f.store.getRun(b.id,queued.id)).state==='cancelled');assert.equal((await f.store.getRun(b.id,queued.id)).state,'cancelled');assert.equal((await f.store.getRun(c.id,manual.id)).state,'running');});
 test('different_tasks_do_not_share_global_busy',async t=>{const f=await fixture(t,createExecutor);for(let i=0;i<5;i++){const a=await f.task();await f.executor.submit(f.request(a));}await flush();await until(()=>f.handles.length>=5);assert.equal(f.handles.length,5);});
-test('long_timers_are_segmented_without_shortening_budget',async t=>{const f=await fixture(t,createExecutor),a=await f.task({timeout:3000000});await f.executor.submit(f.request(a));await flush();assert.equal([...f.timers.values()][0].delay,2147483647);await f.advance(2147483647);assert.equal(f.handles[0].reason,undefined);assert.equal([...f.timers.values()][0].delay,3000000000-2147483647);await f.advance(3000000000-2147483647);assert.equal(f.handles[0].reason,'cli_timeout');});
+test('long_timers_are_segmented_without_shortening_budget',async t=>{const f=await fixture(t,createExecutor),a=await f.task({timeout:3000000});await f.executor.submit(f.request(a));await until(()=>f.handles.length===1);assert.equal([...f.timers.values()][0].delay,2147483647);await f.advance(2147483647);assert.equal(f.handles[0].reason,undefined);assert.equal([...f.timers.values()][0].delay,3000000000-2147483647);await f.advance(3000000000-2147483647);assert.equal(f.handles[0].reason,'cli_timeout');});
 test('first_manual_binding_uses_postbind_launch_key_and_uid_zero',async t=>{const f=await fixture(t,createExecutor),a=await f.task({uid:null});const r=await f.executor.submit({...f.request(a),triggeredByUid:0});await flush();assert.equal(r.executionUid,0);await until(()=>f.handles.length>=1);assert.equal(f.handles.length,1);assert.equal(f.handles[0].plan.configurationKey,r.configurationKey);assert.equal(f.handles[0].plan.executionUid,0);assert.equal(f.handles[0].plan.targetConnection.name,undefined);});
 test('preflight_failure_is_atomic_and_does_not_replace',async t=>{const f=await fixture(t,createExecutor),a=await f.task({type:'restore',policy:'replace'});const r=await f.executor.submit(f.request(a));await flush();f.shares.resolve=async()=>{throw Object.assign(Error(),{code:'filesystem_denied'});};const failed=await f.executor.submit(f.request(a));assert.equal(failed.state,'failed');assert.equal(failed.detail,'filesystem_denied');assert.equal(f.handles[0].reason,undefined);assert.ok(failed.requestSeq>r.requestSeq);});
 test('recover_false_prevents_even_first_store_access',async()=>{let access=false;const executor=createExecutor({store:{recoverNativeRuns(){access=true;}},processes:{async recover(){return [{runId:'old',exited:false}];}}});await assert.rejects(executor.submit({}),{code:'workflow_unavailable'});assert.equal(access,false);});
 test('cleanup_pending_after_proven_exit_does_not_hold_recovery',async()=>{let recovered=false;const executor=createExecutor({store:{async recoverNativeRuns(){recovered=true;}},processes:{async recover(){return [{runId:'old',exited:true,cleanupPending:true}];}}});await executor.recover();assert.equal(recovered,true);});
-test('known_launch_failure_releases_quota_but_unknown_failure_holds_it',async t=>{for(const proven of [true,false]){const f=await fixture(t,createExecutor);await f.store.saveSettings({scheduledConcurrency:1});f.processes.launch=async()=>{throw Object.assign(Error(),{code:'cli_unavailable',...(proven?{exited:true}:{})});};const a=await f.task({scheduled:true}),r=await f.executor.submit(f.request(a,'schedule'));await flush();await until(async()=>(await f.store.getRun(a.id,r.id)).state===(proven?'failed':'stopping'));assert.equal((await f.store.getRun(a.id,r.id)).state,proven?'failed':'stopping');}});
+test('known_launch_failure_releases_quota_but_unknown_failure_holds_it',async t=>{for(const proven of [true,false]){const f=await fixture(t,createExecutor);await f.store.saveSettings({scheduledConcurrency:1});f.processes.launch=async()=>{throw Object.assign(Error(),{code:'cli_unavailable',...(proven?{exited:true}:{})});};const a=await f.task({scheduled:true}),r=await f.executor.submit(f.request(a,'schedule'));await flush();await until(async()=>(await f.store.getRun(a.id,r.id)).state===(proven?'failed':'stopping'));assert.equal((await f.store.getRun(a.id,r.id)).state,proven?'failed':'stopping');if(!proven){const stop=f.executor.stop;f.executor.stop=()=>assert.rejects(stop(),{code:'workflow_unavailable'});}}});
 test('queued_timeout_consumes_budget_without_a_process',async t=>{const f=await fixture(t,createExecutor);await f.store.saveSettings({scheduledConcurrency:1});const a=await f.task({scheduled:true}),b=await f.task({scheduled:true,timeout:10});await f.executor.submit(f.request(a,'schedule'));const queued=await f.executor.submit(f.request(b,'schedule'));await until(()=>f.handles.length>=1);await flush();await f.advance(10000);await until(async()=>(await f.store.getRun(b.id,queued.id)).state==='expired');assert.equal((await f.store.getRun(b.id,queued.id)).state,'expired');await until(()=>f.handles.length>=1);assert.equal(f.handles.length,1);assert.equal(f.handles[0].reason,undefined);});
 test('same_real_restore_destination_is_busy_across_tasks',async t=>{const f=await fixture(t,createExecutor);const a=await f.task({type:'restore'}),b=await f.task({type:'restore'});await f.executor.submit(f.request(a));await flush();const r=await f.executor.submit(f.request(b));await flush();assert.equal((await f.store.getRun(b.id,r.id)).detail,'operation_busy');await until(()=>f.handles.length>=1);assert.equal(f.handles.length,1);});
 test('configuration_changes_cancel_queued_but_name_change_preserves_key',async t=>{const f=await fixture(t,createExecutor);await f.store.saveSettings({scheduledConcurrency:1});const a=await f.task({scheduled:true}),b=await f.task({scheduled:true});await f.executor.submit(f.request(a,'schedule'));const r=await f.executor.submit(f.request(b,'schedule'));await flush();const named=await f.store.updateTask(b.id,{name:'Renamed',expectedRevision:b.expectedRevision,type:b.type,targetId:b.targetId,config:{shareId:'share',source:'docs'}});await f.executor.configurationChanged({taskId:b.id});assert.equal((await f.store.getRun(b.id,r.id)).state,'queued');await f.store.updateTask(b.id,{name:'Renamed',expectedRevision:named.expectedRevision,type:b.type,targetId:b.targetId,config:{shareId:'share',source:'other'}});await f.executor.configurationChanged({targetId:b.targetId});await until(async()=>(await f.store.getRun(b.id,r.id)).state==='cancelled');assert.equal((await f.store.getRun(b.id,r.id)).state,'cancelled');});
@@ -104,6 +104,7 @@ test('background_settlement_failure_is_contained_and_blocks_new_admission', asyn
  await until(()=>f.handles.length===1);
  let failed;
  const observed = new Promise(resolve=>{failed=resolve;});
+ const realSettle=f.store.settleRun;
  f.store.settleRun = async () => {
   failed();
   throw Object.assign(new Error('synthetic private diagnostic'),{code:'storage_unavailable'});
@@ -113,4 +114,68 @@ test('background_settlement_failure_is_contained_and_blocks_new_admission', asyn
  await flush();
  await assert.rejects(f.executor.submit(f.request(task)),{code:'storage_unavailable'});
  assert.equal((await f.store.getRun(task.id,run.id)).state,'running');
+ f.store.settleRun=realSettle;
+});
+
+test("stop drains accepted work through process exit and persisted settlement before clearing timers", async (t) => {
+  const f = await fixture(t, createExecutor), task = await f.task(), run = await f.executor.submit(f.request(task));
+  await until(() => f.handles.length === 1);
+  const settle = f.store.settleRun;
+  let release, entered;
+  const gate = new Promise((r) => {
+    release = r;
+  }), atSettle = new Promise((r) => {
+    entered = r;
+  });
+  f.store.settleRun = async (...args) => {
+    if (args[1].patch.finishedAt) {
+      entered();
+      await gate;
+    }
+    return settle(...args);
+  };
+  f.handles[0].finish();
+  await atSettle;
+  let stopped = false;
+  const pending = f.executor.stop().then(() => {
+    stopped = true;
+  });
+  await flush();
+  assert.equal(stopped, false);
+  release();
+  await pending;
+  assert.equal((await f.store.getRun(task.id, run.id)).state, "succeeded");
+  assert.equal(f.timers.size, 0);
+});
+test("stop drains a launch pending before process reservation without leaving a timer", async (t) => {
+  const f = await fixture(t, createExecutor), task = await f.task();
+  let release, entered;
+  const gate = new Promise((r) => {
+    release = r;
+  }), atLaunch = new Promise((r) => {
+    entered = r;
+  }), realLaunch = f.processes.launch;
+  let closed = false;
+  f.processes.launch = async (...args) => {
+    entered();
+    await gate;
+    if (closed) throw Error("manager closed before reservation");
+    return realLaunch(...args);
+  };
+  f.processes.close = async () => {
+    closed = true;
+    for (const handle of f.handles) await handle.terminate();
+  };
+  const run = await f.executor.submit(f.request(task));
+  await atLaunch;
+  let stopped = false;
+  const pending = f.executor.stop().then(() => {
+    stopped = true;
+  });
+  await flush();
+  assert.equal(stopped, false);
+  release();
+  await pending;
+  assert.equal(f.timers.size, 0);
+  assert.equal((await f.store.getRun(task.id, run.id)).state, "interrupted");
 });

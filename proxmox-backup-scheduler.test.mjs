@@ -183,3 +183,9 @@ test('stop/start/stop/start before first ready honours only the latest start aft
   const config=f.children[1].messages.find(m=>m.type==='replace-config');
   assert.deepEqual(config.tasks.map(t=>t.id),['latest']);assert.equal(f.manager.status().state,'running');f.manager.stop();
 });
+
+test('stop waits for actual child exit and repeated stop shares ownership promise',async()=>{
+ const {EventEmitter}=await import('node:events');const child=new EventEmitter();child.connected=true;child.send=()=>true;child.disconnect=()=>{};child.kill=()=>true;
+ const scheduler=subject.createSchedulerProcess({spawn:()=>{queueMicrotask(()=>child.emit('message',{type:'ready'}));return child;},onTrigger:async()=>({id:'unused'})});await scheduler.start([]);
+ let settled=false;const stopped=scheduler.stop();assert.equal(typeof stopped?.then,'function');stopped.then(()=>{settled=true;});assert.equal(scheduler.stop(),stopped);await new Promise(setImmediate);assert.equal(settled,false);child.emit('exit',0);await stopped;assert.equal(settled,true);
+});

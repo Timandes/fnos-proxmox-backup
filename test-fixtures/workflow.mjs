@@ -1,3 +1,4 @@
+import {createServer} from 'node:http';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, writeFile, rm,access,chmod,symlink} from 'node:fs/promises';
@@ -12,16 +13,18 @@ export const secret = 'synthetic-one-operation-secret';
 export const linux = {skip:process.platform !== 'linux' ? 'Descriptor-anchored workflow requires Linux.' : false};
 
 export async function fixture(t,options={}) {
+  const cleanups=[];
   const dir = await mkdtemp(join(tmpdir(),'pb-workflow-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
+
   const root=join(dir,'share'), store=join(dir,'synthetic-pbs'), stateDir=join(dir,'state');
   await mkdir(root); await mkdir(store);
+  const shareId='share-'+createHash('sha256').update(root).digest('hex').slice(0,16);
   let allowed=true, writable=true;
   const shares={
     async list(){return allowed?[{id:'share-test',label:'Synthetic share',path:root,readable:true,writable}]:[];},
     async resolve(uid,id,access){
       assert.equal(uid,1000);
-      if(!allowed||id!=='share-test'||access==='write'&&!writable)throw Object.assign(new Error('denied'),{code:'authorization_required',status:403});
+      if(!allowed||!['share-test',shareId].includes(id)||access==='write'&&!writable)throw Object.assign(new Error('denied'),{code:'authorization_required',status:403});
       return (await this.list())[0];
     },
     async authorize(uid,path,access){
@@ -77,6 +80,13 @@ if(a[0]==='backup'){
  cpSync(join(store,row['backup-id'],'files'),a[3],{recursive:true});
 } else {process.exit(9);}
 `,{mode:0o700});
-  const workflow=createWorkflow({stateDir,cliPath,shares,ensureCli:async()=>true,timeout:5000,...options});
-  return {dir,root,store,stateDir,workflow,shares,cliPath,revoke:()=>{allowed=false;},denyWrite:()=>{writable=false;}};
+  const socketPath=join(dir,'acl.sock'),token='synthetic-acl-token',uids=[];
+  const server=createServer(async(req,res)=>{let text='';for await(const c of req)text+=c;const {req:method,data}=JSON.parse(text);assert.equal(req.headers.authorization,'Bearer '+token);let result;
+   if(method==='trim.file.getSharedAccessibleFolders')result={paths:allowed?[root]:[]};else{uids.push(data.uid);result=[{path:data.path,readable:allowed,writable:allowed&&writable,deletable:allowed&&writable}];}res.end(JSON.stringify({code:0,data:result}));});
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socketPath,resolve);});
+  const getRuntime=async()=>({cliPath,shareProvider:{socketPath,token}});
+  const workflow=createWorkflow({stateDir,cliPath,shares,timeout:5000,getRuntime,...options});
+  t.after(async()=>{try{for(const cleanup of cleanups.reverse())await cleanup();await workflow.close();}finally{await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});}});
+  return {dir,root,store,stateDir,workflow,shares,cliPath,getRuntime,uids,shareId,addCleanup:fn=>cleanups.push(fn),revoke:()=>{allowed=false;},denyWrite:()=>{writable=false;}};
 }
+export async function completed(workflow,run){const end=Date.now()+10000;while(['queued','running','stopping'].includes(run.state)){if(Date.now()>end)throw Error('Run did not finish: '+JSON.stringify(run));await delay(10);run=await workflow.getRun(run.taskId,run.id);}return run;}

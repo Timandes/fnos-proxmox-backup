@@ -93,6 +93,7 @@ export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = 
   let child = null, tasks = [], state = 'stopped', restarts = 0, generation = 0;
   let restartTimer = null, failures = 0, healthyAt = null;
   let retiring = false, waitingStart = null;
+  let ownedExit=Promise.resolve(),resolveOwnedExit=()=>{};
   const accepted = new Map();
   const pending = new Set();
   const report = (code, request) => {
@@ -134,6 +135,7 @@ export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = 
       });
     } catch { report('scheduler_spawn_failed'); restart(); return Promise.resolve(); }
     child = endpoint;
+    ownedExit=new Promise(resolve=>{resolveOwnedExit=resolve;});
     return new Promise(resolve => {
       let ready = false;
       endpoint.on('message', message => {
@@ -178,7 +180,7 @@ export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = 
       });
       const lost = () => {
         if (child !== endpoint) return;
-        child = null; resolve();
+        child = null; resolveOwnedExit(); resolve();
         if (retiring) {
           retiring = false; healthyAt = null;
           const waiting = waitingStart; waitingStart = null;
@@ -229,5 +231,6 @@ export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = 
       retiring = true;
       try { old.disconnect(); } catch {} old.kill();
     }
+    return ownedExit;
   }, status() { return { state, restarts, pending: pending.size }; } };
 }

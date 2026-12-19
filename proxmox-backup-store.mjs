@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join,normalize} from 'node:path';
 import {fail,validateTarget,validateTask,validateStoredRun,executionKey,taskExpected} from './proxmox-backup-model.mjs';
-import {nextOccurrence,parseSchedule} from './proxmox-backup-schedule.mjs';
+import {parseSchedule} from './proxmox-backup-schedule.mjs';
 import {readLegacyState} from './proxmox-backup-migration.mjs';
 
 import {createRunStore} from './proxmox-backup-run-store.mjs';
@@ -35,7 +35,6 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500,defer
   function transaction(action){database.exec('BEGIN IMMEDIATE');try{const result=action();database.exec('COMMIT');return result;}catch(e){database.exec('ROLLBACK');throw e;}}
   function targetRow(id,includeSecret=false){const r=database.prepare('SELECT id,name,connection,revision,execution_revision,secret IS NOT NULL AS configured'+(includeSecret?',secret':'')+' FROM targets WHERE id=?').get(id);if(!r)fail('target_not_found',404);return {id:r.id,name:r.name,connection:JSON.parse(r.connection),...(includeSecret?{secret:r.secret}:{}),credentialConfigured:!!r.configured,revision:r.revision,executionRevision:r.execution_revision};}
   function publicTarget(t){return {id:t.id,name:t.name,...t.connection,revision:t.revision,executionRevision:t.executionRevision,credentialConfigured:t.credentialConfigured??typeof t.secret==='string',taskCount:database.prepare('SELECT count(*) AS n FROM tasks WHERE target_id=?').get(t.id).n};}
-  const legacyNext=new Map();
   function taskRow(id){const r=database.prepare('SELECT * FROM tasks WHERE id=?').get(id);if(!r)fail('task_not_found',404);
     const config=JSON.parse(r.config),execution=JSON.parse(r.execution),inputConfig={...config};
     if(r.type==='backup'){if(config.backupId!=='gui-'+r.id||config.archive!=='data.pxar')fail('storage_unavailable',503);delete inputConfig.backupId;delete inputConfig.archive;}
@@ -46,7 +45,6 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500,defer
   function publicTask(t,{canonical=false}={}){const a=targetRow(t.targetId),key=executionKey(t,a),runs=runRows(t.id),last=runs.find(r=>r.configurationKey===key),manual=runs.find(r=>r.kind==='backup'&&r.trigger==='manual'&&r.state==='succeeded'&&r.configurationKey===key);
     // Transitional read aliases for the v1 workflow/UI, never persisted as a second source.
     const schedule=t.schedule&&{...t.schedule};
-    if(!canonical&&t.type==='backup'&&schedule?.mode==='simple'&&schedule.simple.frequency==='daily')Object.assign(schedule,{time:schedule.simple.time,ownerUid:t.executionUid,nextRunAt:legacyNext.get(t.id)??nextOccurrence(schedule,clock())});
     return {...t,...(!canonical&&t.type==='backup'?t.config:{}),schedule:!canonical&&t.type==='backup'?(schedule??{enabled:false}):schedule,targetRevision:a.revision,expectedRevision:taskExpected({...t,schedule:!canonical&&t.type==='backup'?(schedule??{enabled:false}):schedule},a),state:last?.state??'idle',...(last?{lastRun:last}:{}),...(!canonical&&manual?{manualBackupAt:manual.finishedAt,manualBackupFor:key}:{})};}
   function putTarget(t){database.prepare('INSERT INTO targets VALUES(?,?,?,?,?,?)').run(t.id,t.name,JSON.stringify(t.connection),t.secret,t.revision,t.executionRevision);}
   function putTask(t){insertTask(database,t);}
@@ -111,11 +109,11 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500,defer
         }
         await directoryHandle.sync();database.prepare("UPDATE metadata SET value=0 WHERE key='migration_pending'").run();
       }
+      for(const row of database.prepare('SELECT id FROM tasks').all())taskRow(row.id);
       transaction(()=>{for(const row of database.prepare("SELECT body,record_origin FROM runs WHERE state IN ('running','stopping','queued')").all()){
         if(deferNativeRecovery&&row.record_origin==='native')continue;
         const r=recoverRun(JSON.parse(row.body),clock);writeRun(database,validateStoredRun(r,{taskType:taskRow(r.taskId).type,legacy:row.record_origin==='legacy'}));
       }});
-      for(const row of database.prepare('SELECT id FROM tasks').all()){const t=taskRow(row.id);if(t.schedule?.enabled)legacyNext.set(t.id,nextOccurrence(t.schedule,clock()));}
 
     })().catch(async e=>{database?.close();database=undefined;await directoryHandle?.close();directoryHandle=undefined;if(['workflow_unavailable','runtime_unsupported'].includes(e.code))throw e;fail('storage_unavailable',503);});
     return initializing;
@@ -166,6 +164,6 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500,defer
       if(canonical?.enabled&&old.executionUid===null){if(executionUid===undefined)fail('authorization_required',409);runStore.bind(old,executionUid);}
       database.prepare('UPDATE tasks SET schedule=?,schedule_revision=schedule_revision+? WHERE id=?').run(canonical?JSON.stringify(canonical):null,changed?1:0,id);
       if(changed)runStore.cancelQueuedSync({taskId:id,scheduledOnly:true,detail:canonical?.enabled?'operation_interrupted':'schedule_disabled'});
-      if(canonical?.enabled)legacyNext.set(id,nextOccurrence(canonical,clock()));else legacyNext.delete(id);return publicTask(taskRow(id));})),
+      return publicTask(taskRow(id));})),
   };
 }

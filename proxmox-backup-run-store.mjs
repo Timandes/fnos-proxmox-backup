@@ -73,7 +73,7 @@ export function createRunStore({db,access,transaction,taskRow,targetRow,taskVers
     const stopRunIds=[];
     if(run.state==='queued'){
      const existing=db().prepare("SELECT body FROM runs WHERE task_id=? AND state IN ('queued','running','stopping') ORDER BY request_seq").all(task.id).map(row=>JSON.parse(row.body));
-     if(existing.length&&task.execution.overlapPolicy==='skip'){run.state='skipped';run.finishedAt=options.now;run.detail='operation_busy';}
+     if(existing.length&&task.execution.overlapPolicy==='skip'){run.state='skipped';run.previousRunId=existing.at(-1).id;run.finishedAt=options.now;run.detail='operation_busy';}
      else if(existing.length){
       run.previousRunId=existing.at(-1).id;
       for(const old of existing){
