@@ -284,9 +284,9 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
 
 ## Task 11：实际 FPK 包含调度、worker、supervisor 与许可
 
-**Files:** Modify `scripts/build-proxmox-backup-fpk.sh`, `scripts/check-proxmox-backup-fpk.py`, `scripts/check-proxmox-backup-fpk.test.mjs`, `scripts/check-integrated-fpk.sh`, `packages/proxmox-backup/cmd/main`, `proxmox-backup-service.test.mjs`。
+**Files:** Create `scripts/check-proxmox-backup-packaged-runtime.mjs`；Modify `scripts/build-proxmox-backup-fpk.sh`, `scripts/check-proxmox-backup-fpk.py`, `scripts/check-proxmox-backup-fpk.test.mjs`, `scripts/check-integrated-fpk.sh`。Read/Run unchanged：`packages/proxmox-backup/cmd/main`（已有 umask077 后 exec 更新后的 service controller）, `proxmox-backup-service.test.mjs`（既有控制/身份/Socket/日志合同；实际抽包启动由新 runtime 脚本验收）。
 
-**Interfaces:** 沿用 `bash scripts/build-proxmox-backup-fpk.sh /absolute/path/to/fnpack OUTPUT_DIR`、`bash scripts/check-integrated-fpk.sh TEST_FPK`；只扩充包内文件/许可及可执行 ABI 验证，不更改真实 package 身份、端口/Socket、安装权限或版本发布策略。
+**Interfaces:** 沿用 `bash scripts/build-proxmox-backup-fpk.sh /absolute/path/to/fnpack OUTPUT_DIR`、`bash scripts/check-integrated-fpk.sh TEST_FPK`；新增 `node scripts/check-proxmox-backup-packaged-runtime.mjs SERVER_DIR` 从实际抽包目录验证生产导入、依赖隔离、cron/native/service 合同。旧 browser 脚本仍用 tick/vault/同步200，更新由 Task12 负责；Task11 可显式 `PB_PACKAGE_ONLY=1` 运行仅包验证并明确浏览器尚未验证，默认 integrated 继续要求浏览器。Task12须恢复/验证默认完整 HTTP/HTTPS 链，最终 CI 不设置该只验证包的开关。只扩充包内文件/许可及可执行 ABI 验证，不更改真实 package 身份、端口/Socket、安装权限或版本发布策略。
 
 - [ ] **Step 1: 写失败测试。** `fpk_contains_every_scheduler_worker_module` 断言源模块集合完整；`fpk_contains_linux_pb_run_and_node_cron_isc` 检查 helper 是 Linux x86-64、0700、依赖精确版本与许可文本，不能用源码工作区 node_modules 补包内缺失。
 
