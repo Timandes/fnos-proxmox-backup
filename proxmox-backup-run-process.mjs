@@ -34,6 +34,17 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   await rm(workPath(id),{recursive:true,force:true});return true;
   }catch{return false;}
  };
+ const proofPath=id=>join(directory,`${id}.reaped`);
+ const absent=async path=>{try{await lstat(path);return false;}catch(error){if(error.code==='ENOENT')return true;throw error;}};
+ async function syncDirectory(){const fd=await open(directory,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);try{await fd.sync();}finally{await fd.close();}}
+ async function trustedOrphanProof(runId){
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(runId)||!await absent(leasePath(runId))||!await absent(workPath(runId)))return false;
+  const dir=await lstat(directory);
+  if(!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o7777)!==0o700)return false;
+  const fd=await open(proofPath(runId),constants.O_RDONLY|constants.O_NOFOLLOW);
+  try{const stat=await fd.stat();return stat.isFile()&&stat.uid===process.getuid()&&stat.nlink===1&&(stat.mode&0o7777)===0o600&&(await fd.readFile('utf8'))==='reaped\n';}
+  finally{await fd.close();}
+ }
  // OS exit and housekeeping are separate completion points. Register the
  // unique owner synchronously, then run cleanup without holding execution slots.
  function queueHousekeeping(runId,lease){
@@ -41,11 +52,22 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   if(!entry){entry={lease,promise:null};retired.set(runId,entry);}
   if(entry.promise)return;
   entry.promise=Promise.resolve().then(async()=>{
-   const persisted=JSON.parse(await readFile(leasePath(runId),'utf8'));
+   let persisted;
+   try{persisted=JSON.parse(await readFile(leasePath(runId),'utf8'));}
+   catch(error){
+    if(error.code!=='ENOENT')throw error;
+    // After lease removal, a crash may leave only the native proof. Never
+    // infer a deletion target from it: work must already be absent.
+    if(await absent(proofPath(runId))){if(!await absent(workPath(runId)))return false;await syncDirectory();return true;}
+    if(!await trustedOrphanProof(runId))return false;
+    await syncDirectory();await unlink(proofPath(runId));await syncDirectory();return true;
+   }
    if(JSON.stringify(persisted)!==JSON.stringify(entry.lease))return false;
    if(!await cleanupWork(runId))return false;
-   await unlink(join(directory,`${runId}.reaped`)).catch(error=>{if(error.code!=='ENOENT')throw error;});
-   await unlink(leasePath(runId));return true;
+   // Commit lease removal before discarding the only same-boot exit proof.
+   await unlink(leasePath(runId));await syncDirectory();
+   await unlink(proofPath(runId)).catch(error=>{if(error.code!=='ENOENT')throw error;});
+   await syncDirectory();return true;
   }).then(cleaned=>{if(cleaned)retired.delete(runId);else entry.promise=null;},()=>{entry.promise=null;});
  }
  // The private filesystem is the trust boundary, not the numeric PID. A
@@ -53,7 +75,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
  // in this boot, even if their PID values now belong to unrelated processes.
  async function trustedLease(runId){
   const dir=await lstat(directory);
-  if(!dir.isDirectory()||(dir.mode&0o777)!==0o700||dir.uid!==process.getuid())throw new Error('Untrusted run directory');
+  if(!dir.isDirectory()||(dir.mode&0o7777)!==0o700||dir.uid!==process.getuid())throw new Error('Untrusted run directory');
   const file=await open(leasePath(runId),constants.O_RDONLY|constants.O_NOFOLLOW);
   try{
    const info=await file.stat();
@@ -89,11 +111,16 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   const ready=deferred(),result=deferred(),exited=deferred(),born=deferred(),closed=deferred();
   let lease,outcome,stopped=false,proof=false,termination;
   const waitExited=()=>Promise.race([exited.promise,delay(10000,undefined,{ref:false}).then(()=>{throw new Error('Run exit confirmation timed out; lease retained');})]);
-  let child,proofFile,ownsLease=false,ownsWork=false;
+  let child,proofFile,ownsLease=false,ownsWork=false,ownsProof=false;
   try{
+   if(!await absent(proofPath(plan.runId))){
+    let trusted=false;try{trusted=await trustedOrphanProof(plan.runId);}catch{ /* Preserve malformed or linked proof files. */ }
+    if(trusted)queueHousekeeping(plan.runId,null);
+    throw new Error('Existing run proof; cleanup is pending');
+   }
    // The lease reservation prevents replacing an unrecovered run from a prior manager.
    await writeFile(leasePath(plan.runId),JSON.stringify({runId:plan.runId}),{mode:0o600,flag:'wx'});ownsLease=true;
-   proofFile=await open(join(directory,`${plan.runId}.reaped`),'wx',0o600);
+   proofFile=await open(proofPath(plan.runId),'wx',0o600);ownsProof=true;
    await mkdir(workPath(plan.runId),{mode:0o700});ownsWork=true;await chmod(workPath(plan.runId),0o700);
    const runtime={...await getRuntime(plan),workRoot:workPath(plan.runId)};
    child=spawnRunSupervisor(process.execPath,workerPath,{stdio:['ignore','pipe','ignore','pipe','pipe','pipe',proofFile.fd],env:{PATH:'/usr/bin:/bin',LANG:'C'}},spawn);
@@ -145,7 +172,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
    // Failed registration is safe to release only after native reaping proof.
    if(ownsLease&&(!child||proof)){
     if(ownsWork)queueHousekeeping(plan.runId,lease??{runId:plan.runId});
-    else{await unlink(leasePath(plan.runId)).catch(()=>{});await unlink(join(directory,`${plan.runId}.reaped`)).catch(()=>{});}
+    else{try{await unlink(leasePath(plan.runId));await syncDirectory();if(ownsProof)await unlink(proofPath(plan.runId));await syncDirectory();}catch{ /* Preserve any remaining reservation metadata. */ }}
    }
    if(!ownsLease||!child||proof)active.delete(plan.runId);
    reserved.reject(error);throw error;
@@ -181,6 +208,13 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
     queueHousekeeping(runId,lease);results.push({runId,exited:true,cleanupPending:true});continue;
    }catch{ /* Keep identity failures and failed stops reserved for an operator. */ }
    results.push({runId,exited:success});
+  }
+  // Metadata-only orphan recovery never signals processes or scans shares.
+  for(const file of await readdir(directory)){
+   if(!file.endsWith('.reaped'))continue;
+   const runId=file.slice(0,-7);
+   if(active.has(runId)||retired.has(runId))continue;
+   try{if(await trustedOrphanProof(runId)){queueHousekeeping(runId,null);results.push({runId,exited:true,cleanupPending:true});}}catch{ /* Unknown proofs remain reserved. */ }
   }
   return results;
  }

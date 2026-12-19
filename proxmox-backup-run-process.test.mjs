@@ -224,3 +224,47 @@ test('blocked_housekeeping_never_holds_exit_or_other_runs',linux,async()=>{
   await until(async()=>!(await readdir(join(s.dir,'runs'))).some(name=>name.startsWith('run-1.')));
  }finally{release();await cleanup(s);}
 });
+
+for(const failedSuffix of ['.json','.reaped'])test('fresh_manager_recovers_interrupted_final_unlink_'+failedSuffix,linux,async t=>{
+ const fs=await import('node:fs/promises'),{syncBuiltinESMExports}=await import('node:module'),{createRunProcessManager}=await import('./proxmox-backup-run-process.mjs');
+ const s=await setup();const original=fs.default.unlink;let injected=false;
+ try{
+  const h=await s.manager.launch(s.plan);await h.ready;
+  t.mock.method(fs.default,'unlink',async path=>{if(path===join(s.dir,'runs','run-1'+failedSuffix)){injected=true;throw Object.assign(Error('synthetic metadata unlink failure'),{code:'EIO'});}return original(path);});syncBuiltinESMExports();
+  await h.terminate('test');await h.exited;await until(()=>injected);await delay(20);
+  t.mock.restoreAll();syncBuiltinESMExports();assert.equal(await readFile(join(s.dir,'runs','run-1.reaped'),'utf8'),'reaped\n');await s.manager.close();
+  s.manager=createRunProcessManager({stateDir:s.dir,workerPath:fixture});
+  const recovered=await s.manager.recover();assert.equal(recovered[0]?.exited,true,'Durable proof must survive interrupted metadata cleanup');
+  await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
+  const next=await s.manager.launch(s.plan);await next.ready;await next.terminate('test');
+  await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
+ }finally{t.mock.restoreAll();syncBuiltinESMExports();await cleanup(s);}
+});
+
+test('orphan_proof_recovery_keeps_unknown_metadata_and_work',linux,async()=>{
+ const {mkdir}=await import('node:fs/promises');
+ for(const variant of ['partial','permissions','hardlink','symlink','work']){
+  const s=await setup();try{
+   await s.manager.recover();const proof=join(s.dir,'runs','run-1.reaped'),target=variant==='symlink'?join(s.dir,'runs','unknown-proof'):proof;
+   await writeFile(target,variant==='partial'?'reap':'reaped\n',{mode:0o600});
+   if(variant==='permissions')await chmod(target,0o644);
+   if(variant==='hardlink')await link(target,join(s.dir,'runs','alias'));
+   if(variant==='symlink')await symlink(target,proof);
+   if(variant==='work'){await mkdir(join(s.dir,'runs','run-1.work'),{mode:0o700});await writeFile(join(s.dir,'runs','run-1.work','unknown'),'preserve');}
+   assert.deepEqual(await s.manager.recover(),[]);await assert.rejects(s.manager.launch(s.plan),/Existing run proof/);
+   assert.equal(await readFile(proof,'utf8'),variant==='partial'?'reap':'reaped\n');await assert.rejects(stat(join(s.dir,'runs','run-1.json')),{code:'ENOENT'});
+  }finally{await cleanup(s);}
+ }
+});
+
+test('launch_reclaims_only_its_trusted_orphan_proof_without_stopping_other_run',linux,async()=>{
+ const s=await setup();try{
+  const other=await s.manager.launch({...s.plan,runId:'run-2',config:{pidFile:join(s.dir,'other-pids')}});await other.ready;
+  const proof=join(s.dir,'runs','run-1.reaped');await writeFile(proof,'reaped\n',{mode:0o600});
+  await assert.rejects(s.manager.launch(s.plan),/Existing run proof/);
+  await until(async()=>{try{await stat(proof);return false;}catch(error){return error.code==='ENOENT';}});
+  assert.ok((await pids(join(s.dir,'other-pids'))).every(pid=>!gone(pid)));
+  const next=await s.manager.launch(s.plan);await next.ready;await next.terminate('test');await other.terminate('test');
+  await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
+ }finally{await cleanup(s);}
+});
