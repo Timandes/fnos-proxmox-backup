@@ -1,0 +1,126 @@
+import {spawn as nodeSpawn} from 'node:child_process';
+import {open,mkdir,chmod,readFile,writeFile,readdir,unlink} from 'node:fs/promises';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
+
+import {runSupervisorPath as supervisor,spawnRunSupervisor} from './proxmox-backup-process.mjs';
+const defaultWorker=fileURLToPath(new URL('./proxmox-backup-run-worker.mjs',import.meta.url));
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});promise.catch(()=>{});return {promise,resolve,reject};};
+async function identity(pid){
+ try{const text=await readFile(`/proc/${pid}/stat`,'utf8');const fields=text.slice(text.lastIndexOf(')')+2).split(' ');return {startTime:fields[19],pgid:Number(fields[2]),state:fields[0]};}
+ catch(error){if(error.code==='ENOENT')return null;throw error;}
+}
+function groupGone(pgid){try{process.kill(-pgid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}}
+
+/** Worker protocol: read the private LaunchPlan JSON to EOF on FD3; send
+ * newline-delimited {type:'ready'} and {type:'result',outcome:RunOutcome} on FD4.
+ * Neither message releases run ownership: only supervisor reaping does that. */
+export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn=nodeSpawn,clock=()=>Date.now(),monotonicNow=()=>performance.now()}={}){
+ if(!stateDir)throw new Error('stateDir is required');
+ const directory=join(stateDir,'runs'),active=new Map();let closing=false;
+ async function prepare(){if(process.platform!=='linux')throw new Error('Run supervisor requires Linux');await mkdir(directory,{recursive:true,mode:0o700});await chmod(directory,0o700);}
+ const leasePath=id=>join(directory,`${id}.json`);
+ async function authenticated(lease){
+  if(!Number.isSafeInteger(lease.pid)||lease.pid<=1||!Number.isSafeInteger(lease.pgid)||lease.pgid<=1)return false;
+  if(lease.bootId!==(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim())return false;
+  const current=await identity(lease.pid);
+  if(!current||current.startTime!==lease.startTime||current.pgid!==lease.supervisorPgid)return false;
+  const worker=await identity(lease.pgid);
+  return !worker||worker.startTime===lease.workerStartTime&&worker.pgid===lease.pgid;
+ }
+ async function waitAbsent(lease){
+  const end=monotonicNow()+10000;
+  while(monotonicNow()<end){if(!await identity(lease.pid)&&groupGone(lease.pgid))return;await delay(20);}
+  throw new Error('Run exit confirmation timed out; lease retained');
+ }
+ async function launch(plan){
+  await prepare();if(closing)throw new Error('Run manager is closed');
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(plan.runId))throw new Error('Invalid runId');
+  if(active.has(plan.runId))throw new Error('Run is active');
+  const reserved=deferred();active.set(plan.runId,reserved);
+  const ready=deferred(),result=deferred(),exited=deferred(),born=deferred(),closed=deferred();
+  let lease,outcome,stopped=false,proof=false,termination;
+  let child,proofFile,ownsLease=false;
+  try{
+   // The lease reservation prevents replacing an unrecovered run from a prior manager.
+   await writeFile(leasePath(plan.runId),JSON.stringify({runId:plan.runId}),{mode:0o600,flag:'wx'});ownsLease=true;
+   proofFile=await open(join(directory,`${plan.runId}.reaped`),'wx',0o600);
+   child=spawnRunSupervisor(process.execPath,workerPath,{stdio:['ignore','pipe','ignore','pipe','pipe','pipe',proofFile.fd],env:{PATH:'/usr/bin:/bin',LANG:'C'}},spawn);
+   for(const fd of [3,4])child.stdio[fd].on('error',()=>{});
+   child.once('error',error=>{born.reject(error);closed.resolve();});
+   child.once('close',()=>{born.reject(new Error('Supervisor exited before registration'));closed.resolve();});
+   const controlLines=createInterface({input:child.stdout});
+   controlLines.on('line',line=>{try{const message=JSON.parse(line);if(message.pgid)born.resolve(message.pgid);if(message.exited===true)proof=true;}catch{}});
+   const messages=createInterface({input:child.stdio[5]});
+   messages.on('line',line=>{try{const message=JSON.parse(line);if(message.type==='ready')ready.resolve();if(message.type==='result'&&['succeeded','failed'].includes(message.outcome?.state))outcome=message.outcome;}catch{}});
+   const pgid=await born.promise;
+   const current=await identity(child.pid),worker=await identity(pgid);
+   if(!current||!worker)throw new Error('Run identity unavailable during registration');
+   lease={runId:plan.runId,bootId:(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim(),pid:child.pid,startTime:current.startTime,pgid,workerStartTime:worker.startTime,supervisorPgid:current.pgid};
+   await writeFile(leasePath(plan.runId),JSON.stringify(lease),{mode:0o600});
+   // Sending secrets only after the identity lease is durable and before release.
+   child.stdio[4].end(JSON.stringify(plan));child.stdio[3].write('A');
+   const handle={runId:plan.runId,ready:ready.promise,result:result.promise,exited:exited.promise,
+    terminate(reason){
+     if(termination)return termination;
+     termination=(async()=>{
+      if(!active.has(plan.runId))return;
+      const persisted=JSON.parse(await readFile(leasePath(plan.runId),'utf8'));
+      if(JSON.stringify(persisted)!==JSON.stringify(lease)||!await authenticated(persisted))throw new Error('Run identity mismatch; lease retained');
+      stopped=true;child.stdio[3].end('S');
+      await Promise.race([exited.promise,delay(10000,undefined,{ref:false}).then(()=>{throw new Error('Run exit confirmation timed out; lease retained');})]);
+     })().catch(error=>{termination=undefined;throw error;});return termination;
+    }};
+   reserved.resolve(handle);active.set(plan.runId,handle);
+   void (async()=>{
+    await closed.promise;
+    try{
+     if(!proof||(await readFile(join(directory,`${plan.runId}.reaped`),'utf8'))!=='reaped\n')throw new Error('Supervisor exited without descendant reaping confirmation; lease retained');
+     await waitAbsent(lease);
+     await unlink(leasePath(plan.runId));await unlink(join(directory,`${plan.runId}.reaped`));active.delete(plan.runId);
+     ready.reject(new Error('Run exited before ready'));
+     result.resolve(stopped?{state:'failed',detail:'Run terminated'}:outcome??{state:'failed',detail:'Worker exited without a result'});
+     exited.resolve();
+    }catch(error){ready.reject(error);result.reject(error);exited.reject(error);}
+   })();
+   return handle;
+  }catch(error){
+   if(child){child.stdio[3]?.end();await closed.promise;}
+   // Failed registration is safe to release only after native reaping proof.
+   if(ownsLease&&(!child||proof)){await unlink(leasePath(plan.runId)).catch(()=>{});await unlink(join(directory,`${plan.runId}.reaped`)).catch(()=>{});}
+   if(!ownsLease||!child||proof)active.delete(plan.runId);
+   reserved.reject(error);throw error;
+  }finally{await proofFile?.close();}
+ }
+ async function recover(){
+  await prepare();const results=[];
+  for(const file of await readdir(directory)){
+   if(!file.endsWith('.json'))continue;
+   const runId=file.slice(0,-5);let success=false;
+   try{
+    const lease=JSON.parse(await readFile(leasePath(runId),'utf8'));
+    const bootId=(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
+    const reaped=(await readFile(join(directory,`${runId}.reaped`),'utf8').catch(()=>''))==='reaped\n';
+    if(lease.runId===runId&&lease.bootId===bootId&&reaped&&!await identity(lease.pid)&&groupGone(lease.pgid)){
+     await unlink(leasePath(runId));await unlink(join(directory,`${runId}.reaped`));results.push({runId,exited:true});continue;
+    }
+    if(lease.runId!==runId||!await authenticated(lease)){
+     // An absent supervisor alone cannot prove that escaped descendants exited.
+     results.push({runId,exited:false});continue;
+    }
+    if(active.has(runId)&&!active.get(runId).promise){await active.get(runId).terminate('recover');results.push({runId,exited:true});continue;}
+    const killer=nodeSpawn(supervisor,['--stop',String(lease.pid),lease.startTime,lease.bootId],{stdio:'ignore'});
+    await new Promise((resolve,reject)=>{killer.once('error',reject);killer.once('exit',code=>code===0?resolve():reject(new Error('Run identity changed; lease retained')));});
+    await waitAbsent(lease);
+    if((await readFile(join(directory,`${runId}.reaped`),'utf8'))!=='reaped\n')throw new Error('Missing descendant reaping proof');
+    await unlink(join(directory,`${runId}.reaped`));await unlink(leasePath(runId)).catch(error=>{if(error.code!=='ENOENT')throw error;});success=true;
+   }catch{ /* Keep identity failures and failed stops reserved for an operator. */ }
+   results.push({runId,exited:success});
+  }
+  return results;
+ }
+ async function close(){closing=true;await Promise.all([...active.values()].map(async entry=>{const handle=entry.promise?await entry.promise:entry;await handle.terminate('manager_close');}));}
+ return {launch,recover,close};
+}

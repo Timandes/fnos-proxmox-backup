@@ -40,3 +40,24 @@ test('CLI launcher execs the child at the same PID so cancellation kills the act
     assert.equal(code,null);assert.equal(signal,'SIGKILL');
   }finally{child.kill('SIGKILL');}
 });
+
+test('run launcher requires Linux before starting native supervision',{skip:process.platform==='linux'},async()=>{
+ const {createRunProcessManager}=await import('./proxmox-backup-run-process.mjs');
+ await assert.rejects(createRunProcessManager({stateDir:'/unused'}).launch({runId:'test'}),/requires Linux/);
+});
+
+test('native pidfd stop pins identity and rejects a stale start time',{skip:process.platform!=='linux'},async()=>{
+ const {spawn,spawnSync}=await import('node:child_process');const {readFile}=await import('node:fs/promises');
+ const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ const closed=once(child,'close');
+ try{
+  const text=await readFile(`/proc/${child.pid}/stat`,'utf8');const start=text.slice(text.lastIndexOf(')')+2).split(' ')[19];
+  const boot=(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
+  const helper=subject.runSupervisorPath;
+  assert.notEqual(spawnSync(helper,['--stop',String(child.pid),'0',boot]).status,0);
+  process.kill(child.pid,0);
+  assert.equal(spawnSync(helper,['--stop',String(child.pid),start,boot]).status,0);
+  const [code,signal]=await closed;assert.equal(code,null);assert.equal(signal,'SIGTERM');
+  assert.throws(()=>process.kill(child.pid,0),{code:'ESRCH'});
+ }finally{child.kill('SIGKILL');}
+});
