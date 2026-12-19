@@ -1,5 +1,36 @@
 # 应用调度隔离验收
 
+## 最终整分支修复验收
+
+最新实现提交为 `984566425bb86936b706057937a66ba591456e25`，基于最终审查基线 `68e50e33d428e8c45a29f8fa60f40da0043d22be`。88 个源码/测试/锁文件的最新排序哈希清单摘要为 `d1e68223cd9b598c478770261c395977031af7e06d6028c4bb5bff15404d7eb5`。本轮同时修复 Run 的目标历史四字段、空任务库并发设置保存、合法长来源名称生成恢复任务，以及两项格式问题。旧记录缺失的历史字段保持未知，不由当前目标回填。
+
+最新官方测试 FPK SHA-256：`11f8cad76157bb81ead63d3badcd40ea5bcd4a8dab01e6a4567a198d9a24172f`；内部 app.tgz：`13828fb42ed9d4bc47c54af30c9de7aabc31c5b740263b8c09980642ed6ce3b8`。29 个实际包生产模块和 3 个构建资产与受测源码构建逐字节相同，客户端现为 `index-BnIUuUPg.js`。此前 `56f429e8…88252a` 包属于 Task12/Fix1 历史证据，不能代表本轮生产字节。
+
+本机未跟踪证据目录为 `.superpowers/evidence/2026-12-19-application-scheduling/final/`，包括新 FPK `proxmox-backup-0.1.0-unsigned.fpk`、`final-evidence.json`、RED/GREEN、官方完整构建、双 Node 默认抽包原始日志、日志哈希清单与真实浏览器截图。它被 Git 忽略，不随 clone 分发；clone 后按下方命令及历史段的工具准备说明重跑。既有历史证据保留。
+
+| 最新检查 | 结果 |
+| --- | --- |
+| current 22.23.5，官方构建内部完整 npm test | 469 条：464 PASS、5 条件 SKIP、0 FAIL |
+| minimum 22.13.0，新增回归聚焦 | 6/6 PASS |
+| Run-store 修正 fixture 后 GREEN | 36/36 PASS；先验证原实现 backup/restore 均为有效 RED |
+| current DEFAULT 实际 FPK | runtime、58/58、调度及 HTTPS/HTTP/跨卷浏览器均 PASS |
+| minimum DEFAULT 实际 FPK | runtime、58/58、调度及 HTTPS/HTTP/跨卷浏览器均 PASS |
+| 实际包模块/资产逐字节、空格中文路径运行隔离 | PASS |
+
+五个源码 SKIP 为两个仅非 Linux 分支、两个需要隔离 root 的 bind-mount 场景、一个需要隔离 root 的独立 UID 文件读取探测。核心文件恢复/进程组没有跳过，实际包测试没有 SKIP。最终完整日志未见 DEP0137/FileHandle GC；SQLite/MockTimers ExperimentalWarning 仍为运行时基线。没有 sudo、系统配置改动、真实 NAS 应用安装、用户库迁移、真实共享/PBS 或独立账号生命周期能力证明。
+
+复现本轮聚焦及一次官方构建，再分别在两个 Node 的 PATH 下运行 DEFAULT 抽包（不设 PB_PACKAGE_ONLY）：
+
+```sh
+node --test --test-name-pattern='admission_snapshots|empty_task_workspace|generated_restore_name|public_run_target_history' proxmox-backup-run-store.test.mjs proxmox-backup-scheduling-ui.test.mjs proxmox-backup-workflow.test.mjs proxmox-backup-workflow-gateway.test.mjs
+node --test proxmox-backup-executor.test.mjs proxmox-backup-cli.test.mjs
+bash scripts/build-proxmox-backup-fpk.sh /absolute/verified/fnpack /absolute/isolated/final-output
+PB_PLAYWRIGHT_MODULE=/absolute/isolated/playwright bash scripts/check-integrated-fpk.sh /absolute/isolated/final-output/proxmox-backup-0.1.0-unsigned.fpk
+git diff --check ca34442358481ed3ac55c580e98cb95163609eb5..HEAD
+```
+
+## Task12 / Fix1 历史验收记录
+
 本轮只验证合成 v1 数据库、测试文件、假 CLI 与真实源码/官方 FPK 运行链。没有安装 NAS 应用、迁移真实用户数据库、访问真实共享/PBS 或发布产物。历史版本的真机验收不构成本次证明。
 
 环境为 Linux x86-64、普通 SSH UID 1000、Node 22.23.5 与最低 22.13.0；node-cron 4.6.0、Playwright 1.65.2、官方 fnpack 1.3.4（工具 SHA-256 `f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`）。未确认设备当前 fnOS 发行版本。没有 sudo、系统依赖安装、全局安装或用户配置变更。
