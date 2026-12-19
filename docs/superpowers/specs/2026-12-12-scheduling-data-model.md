@@ -1,6 +1,6 @@
 # 应用内调度：E&R 与数据库变更稿
 
-本稿展开[完整设计](2026-12-12-application-scheduling-design.md)已确认的行为。当前库为 SQLite v1，以下是 v2 结构提案及升级映射，尚未执行迁移。字段布局、运行状态枚举、索引属于本次明确列出的实现选择，并非新增产品规则。
+本稿展开[完整设计](2026-12-12-application-scheduling-design.md)已确认的行为，用户于 2026-12-19 批准设计。当前产品库仍为 SQLite v1，以下为待实施的 v2 结构及升级映射，尚未执行迁移。字段布局、运行状态枚举、索引属于明确列出的实现选择，并非新增产品规则。
 
 ## 最新 E&R
 
@@ -35,7 +35,7 @@ erDiagram
         TEXT id PK
         TEXT task_id FK
         TEXT kind "实际backup或restore"
-        TEXT trigger "manual或schedule"
+        TEXT trigger "新manual或schedule；旧system保留"
         TEXT state
         INTEGER request_seq UK "接收顺序；旧记录可空"
         TEXT trigger_key UK "自动触发幂等键；手动可空"
@@ -130,9 +130,10 @@ erDiagram
 - `id/task_id/configuration_key/body` 保留；`kind/trigger/finished_at` 等从旧 body 提升为列，便于查询。
 - 新增上图中的时间、身份、request_seq、trigger_key、previous_run_id、record_origin。旧记录不知道的时间和身份保留 NULL，不伪造。旧 body 的历史结果保留。
 - `started_at` 改为可空：等待或被跳过的执行确实没有启动。历史排序用 `COALESCE(requested_at, started_at)`，不能靠伪造 started_at 来延续旧排序。
-- 状态提案：`queued` 等待执行、`running` 运行、`stopping` 等待确认进程退出；终态为 `succeeded/failed/interrupted/skipped/cancelled/timed_out/expired`。`expired` 表示开始前预算耗尽，`timed_out` 表示开始后超时；接口中文统一叫“执行记录”。
+- 状态枚举：`queued` 等待执行、`running` 运行、`stopping` 等待确认进程退出；终态为 `succeeded/failed/interrupted/skipped/cancelled/timed_out/expired`。`expired` 表示开始前预算耗尽，`timed_out` 表示开始后超时；接口中文统一叫“执行记录”。
 - 手动 Run 不进定时 FIFO；若 replace 尚在等待旧进程退出，也可处于 queued，但不能把这种等待计入定时名额。
 - 新 Run 记录本次 execution_uid 和固定截止，不随 Task 后续改动重算；body 的配置摘要不包含凭据。对旧 Run，不从当前配置反推当时身份或目标。
+- 编写计划时补查到当前历史校验器还允许 `trigger=system`。这些有效旧值也必须原样保留；DDL 对 legacy 允许 system，对 native 仍只允许 manual/schedule，不能因遗漏旧枚举而使整个升级失败。
 
 ## 查询、唯一性与并发
 

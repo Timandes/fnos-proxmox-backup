@@ -1,6 +1,6 @@
 # Proxmox Backup：应用内调度、统一 Task 与 Run
 
-初稿日期：2026-12-12（Asia/Shanghai）。状态：产品规则及旧恢复历史兼容方案均已逐项确认，待本整理稿整体确认。只修改设计文档，没有修改产品代码或安装依赖。
+初稿日期：2026-12-12（Asia/Shanghai）。状态：用户于 2026-12-19 批准设计，进入实施计划编写。当前只有设计、示例 demo 与计划，没有实施产品改造或安装依赖。
 
 ## 1. 已确认的产品行为
 
@@ -284,7 +284,7 @@ P10 的固定身份、创建者默认及旧任务首次使用当前用户 UID �
 | P11a | 复用 Target 凭据、不另存定时秘密及无额外专用 Token/命名空间限制已确认 |
 | P11b | 旧恢复历史保留原 taskId/kind/ID/结果，不补造恢复 Task，标记历史兼容已确认；新恢复严格先 Task 后 Run。其他升级约束按第 9 节实现 |
 
-所有已提出的关键产品取舍均已逐项确认，不再列新的逐项审批。框架版本、进程布局、事务/索引/锁、记录枚举等由实施者负责；账号生命周期检测能力仍须查证，不把未知能力当作已完成，也不静默加产品限制。当前等待本整理稿整体确认，之后按 brainstorming 要求调用 writing-plans；尚未实现产品代码。
+所有已提出的关键产品取舍均已逐项确认，用户也已批准整体设计，不再列新的逐项审批。框架版本、进程布局、事务/索引/锁、记录枚举等由实施者负责；账号生命周期检测能力仍须查证，不把未知能力当作已完成，也不静默加产品限制。实施顺序见[实施计划](../plans/2026-12-19-application-scheduling.md)；尚未实施产品改造。
 
 ## 11. 验证与参考
 
@@ -306,4 +306,4 @@ P10 的固定身份、创建者默认及旧任务首次使用当前用户 UID �
 - [node-cron 发布](https://github.com/node-cron/node-cron/releases)、[调度选项](https://www.nodecron.com/scheduling-options.html)、[生命周期](https://www.nodecron.com/task-lifecycle.html)、[事件](https://www.nodecron.com/event-listening.html)、[后台任务](https://www.nodecron.com/background-tasks.html)。
 - [SQLite JSON](https://www.sqlite.org/json1.html)、[表达式索引](https://www.sqlite.org/expridx.html)、[Node 定时器](https://nodejs.org/api/timers.html)。
 
-此前完整稿已独立审阅，发现旧 JSON 导入器会重置 schedule，已要求改造首次导入路径且不回读历史文件复活关闭计划。用户已确认缺身份任务首次取当前用户 UID、replace 立即停止旧 Run，并采纳旧恢复历史保留原归属的兼容方案。本整理稿不保留历史占位 Task 的未选路径为实施要求；设计尚待整体确认，审阅不代表已实施。
+此前完整稿已独立审阅，发现旧 JSON 导入器会重置 schedule，已要求改造首次导入路径且不回读历史文件复活关闭计划。用户已确认缺身份任务首次取当前用户 UID、replace 立即停止旧 Run，并采纳旧恢复历史保留原归属的兼容方案。本整理稿不保留历史占位 Task 的未选路径为实施要求；用户已于 2026-12-19 批准整体设计，审阅及批准不代表产品改造已实施。

@@ -52,7 +52,7 @@ CREATE TABLE runs (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK (kind IN ('backup', 'restore')),
-    trigger TEXT NOT NULL CHECK (trigger IN ('manual', 'schedule')),
+    trigger TEXT NOT NULL CHECK (trigger IN ('manual', 'schedule', 'system')),
     state TEXT NOT NULL CHECK (state IN (
         'queued', 'running', 'stopping', 'succeeded', 'failed', 'interrupted',
         'skipped', 'cancelled', 'timed_out', 'expired'
@@ -72,6 +72,7 @@ CREATE TABLE runs (
     previous_run_id TEXT,
     record_origin TEXT NOT NULL DEFAULT 'native' CHECK (record_origin IN ('native', 'legacy')),
     body TEXT NOT NULL CHECK (json_valid(body) AND json_type(body) = 'object'),
+    CHECK (record_origin = 'legacy' OR trigger IN ('manual', 'schedule')),
     CHECK (record_origin = 'legacy' OR (
         request_seq IS NOT NULL AND requested_at IS NOT NULL AND deadline_at IS NOT NULL
     )),
