@@ -31,9 +31,9 @@ PB_PLAYWRIGHT_MODULE=/absolute/isolated/playwright bash scripts/check-integrated
 | current 实际 FPK DEFAULT integrated | PASS：runtime、57/57、调度进程/文件闭环、三种浏览器模式 |
 | minimum 实际 FPK DEFAULT integrated | PASS：runtime、57/57、调度进程/文件闭环、三种浏览器模式 |
 | 实际包空格/中文路径、29 模块/3 资产一致性 | PASS |
-| 故障注入敏感性 | 残留 owned PID fixture 注入后 exit 1，真实断言失败；移除后 PASS |
+| 故障注入敏感性 | 临时 fixture 启动真实存活 Node child，将 PID 加入检测前 owned IDs；原 process.kill 存活 filter 检出并 exit 1，finally kill/reap/ESRCH；正常源码未改 |
 
-五个源码 SKIP 分别为两个仅非 Linux 分支、两个需要隔离 root 的 bind mount 场景及一个独立 UID 文件读取探测。核心进程组和文件恢复没有 SKIP；包内 57 条无 SKIP。没有用模块缺失冒充 RED。SQLite/MockTimers 的 ExperimentalWarning 为运行时基线；最终完整日志未见 DEP0137 或 FileHandle GC 警告。
+五个源码 SKIP 分别为两个仅非 Linux 分支、两个需要隔离 root 的 bind mount 场景及一个独立 UID 文件读取探测。核心进程组和文件恢复没有 SKIP；包内 57 条无 SKIP。真实存活 child 的负向输出与临时 patch 保存在本机证据目录 `task12-negative-live-fixture.log`、`negative-live-fixture.patch`；没有用模块缺失冒充 RED。早先直接改检测结果的自检只证明断言工作，不作为存活检测器的敏感性证据。SQLite/MockTimers 的 ExperimentalWarning 为运行时基线；最终完整日志未见 DEP0137 或 FileHandle GC 警告。
 
 调度脚本从一份 v1 合成库启动：1 Target、1 backup Task、1 legacy restore Run。升级保留三者 ID、原备份组、凭据、恢复记录的原 taskId/kind/结果；不从旧恢复历史反推 Task。一份 0600 的一致性副本仍为 v1，原任务/历史数量均为 1、Target secret 相同。随后真实 node-cron 子进程经私有 IPC 接收调度，执行器启动 native supervisor、worker 和合成 CLI，备份验证后通过真正的 restore 入口新建独立恢复 Task，两个文件逐一 SHA-256 相同。
 
