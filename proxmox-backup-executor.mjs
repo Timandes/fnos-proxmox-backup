@@ -92,10 +92,9 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
   return {resource,plan:{taskId:task.id,taskType:task.type,config:structuredClone(task.config),executionUid:uid,configurationKey:resolved.configurationKey,targetConnection,credential:secret}};
  }
  async function submit(request){
+  const received=now(),acceptedMono=monotonicNow();
   await recover();
-  return serial(async()=>{
-   if(closed)fail('workflow_unavailable',503);
-   const received=now(),acceptedMono=monotonicNow();
+  if(closed)fail('workflow_unavailable',503);
    const resolved=await store.resolveTask(request.taskId,{canonical:true,allowMissingCredential:true}),{task}=resolved;
    const uid=task.executionUid??(request.trigger==='manual'?request.triggeredByUid:null);
    let duration=task.execution.timeoutSeconds*1000,deadline,prepared;
@@ -108,6 +107,8 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
    }
    try{prepared??=await prepare(resolved,uid);}catch(error){prepared={failureDetail:safeDetail(error.code)};}
    if(!Number.isFinite(deadline))fail('invalid_run');
+   return serial(async()=>{
+   if(closed)fail('workflow_unavailable',503);
    const admission=await store.admitRun(request,{now:iso(),requestedAt:new Date(received).toISOString(),expired:monotonicNow()-acceptedMono>=deadline-received,deadlineAt:new Date(deadline).toISOString(),executionUid:uid,configurationKey:resolved.configurationKey,...(prepared.failureDetail?{failureDetail:prepared.failureDetail}:{})});
    const run=admission.run;
    if(admission.duplicate||run.state!=='queued')return run;
