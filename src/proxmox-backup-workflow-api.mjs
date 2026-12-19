@@ -29,16 +29,16 @@ const messages = {
   platform_unsupported: '当前系统不支持安全的共享目录操作。',
   cli_unavailable: '本地 CLI 不可用或版本不匹配。',
   cli_failed: 'CLI 执行失败，请检查连接、证书、凭据和服务器权限。',
-  cli_auth_failed: '认证失败，请检查目标凭据或重新配置专用 Token。',
+  cli_auth_failed: '认证失败，请检查或重新配置目标凭据。',
   cli_permission_denied: '服务器权限不足，请核对该任务命名空间的授权。',
   cli_tls_failed: 'TLS 校验失败，请独立核对证书或指纹；不会跳过验证。',
   cli_connect_failed: '无法连接备份服务器，请检查地址、网络和服务状态。',
-  credential_unavailable: '独立定时凭据服务不可用，定时执行保持关闭。',
-  token_scope_unverified: '无法验证专用 Token 的最小权限或任务绑定，定时执行已停止。',
-  manual_backup_required: '请先用当前配置完成一次成功的手动备份，再启用定时。',
-  invalid_schedule: '请选择有效的每日时间和明确的 IANA 时区。',
+  credential_unavailable: '目标凭据不可用，请检查备份目标。',
+  token_scope_unverified: '目标权限核验失败，请检查备份目标。',
+  manual_backup_required: '请检查任务当前配置。',
+  invalid_schedule: '请检查定时规则、Cron 表达式和 IANA 时区。',
   schedule_missed: '错过的定时已跳过，不自动追补；等待下一次计划。',
-  schedule_blocked: '计划时间已有操作运行，本次已跳过，不排队追补。',
+  schedule_blocked: '同任务已有执行，按冲突策略跳过本次。',
   schedule_disabled: '定时执行已关闭。',
   cli_timeout: 'CLI 执行超时，请检查网络和服务器后刷新任务状态。',
   operation_busy: '已有操作正在运行，请完成后再试。',
@@ -55,6 +55,9 @@ const messages = {
   same_origin_required: '同源校验未通过，请刷新飞牛桌面后重新打开应用。',
   secure_context_required: '当前页面来源不可用，请从飞牛桌面重新打开应用。',
   transport_failed: '未收到有效结果。请刷新任务状态，确认上次操作的结果后再操作。',
+  schedule_unavailable:'调度服务暂不可用；已保存计划保持原状，请检查应用状态。',
+  invalid_settings:'定时并发必须为 1–8。',
+  invalid_execution:'请检查超时预算和冲突策略。',
   unknown: '操作未完成。为保护凭据，不显示原始错误或日志。',
 };
 
@@ -63,7 +66,7 @@ export function workflowMessage(code) {
 }
 
 export function workflowState(state) {
-  const states = {idle:'尚未运行', running:'正在运行', succeeded:'成功', failed:'失败', interrupted:'已中断'};
+  const states = {queued:'等待执行',stopping:'停止中',skipped:'已跳过',cancelled:'已取消',timed_out:'执行超时',expired:'等待过期',idle:'尚未运行', running:'正在运行', succeeded:'成功', failed:'失败', interrupted:'已中断'};
   return Object.hasOwn(states, state) ? states[state] : '状态未知';
 }
 

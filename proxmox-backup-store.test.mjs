@@ -200,3 +200,15 @@ test('target connection and credential edits keep referenced enabled schedules',
   assert.deepEqual(after.schedule,schedule);assert.equal(after.scheduleRevision,before.scheduleRevision);assert.equal(updated.executionRevision,target.executionRevision+1);assert.notEqual(after.expectedRevision,before.expectedRevision);
  });
 });
+
+test('public activeRuns retains earlier and old-configuration active runs independently of latest skipped and revision',async t=>{
+ const {store}=await fixture(t),target=await store.createTarget({...metadata,secret});
+ const task=await store.createTask(taskBody(target.id)),key=(await store.resolveTask(task.id)).configurationKey;
+ const active=run(task.id,key,{state:'running',finishedAt:null});await store.upsertRun(active);
+ await store.upsertRun(run(task.id,key,{state:'skipped',startedAt:null,requestedAt:'2030-01-02T00:00:00.000Z'}));
+ let view=(await store.listTasks())[0];assert.equal(view.lastRun.state,'skipped');assert.deepEqual(view.activeRuns.map(r=>r.id),[active.id]);assert.equal(view.expectedRevision,task.expectedRevision);assert.equal((await store.resolveTask(task.id)).configurationKey,key);assert(!JSON.stringify(view).includes(secret));
+ const updated=await store.updateTask(task.id,{...taskBody(target.id),source:'changed',expectedRevision:view.expectedRevision});
+ const updatedKey=(await store.resolveTask(task.id)).configurationKey;view=(await store.listTasks())[0];assert.equal(view.activeRuns[0].configurationKey,key);assert.equal(view.expectedRevision,updated.expectedRevision);
+ await store.upsertRun({...active,state:'succeeded',finishedAt:'2030-01-01T00:00:02.000Z'});
+ view=(await store.listTasks())[0];assert.deepEqual(view.activeRuns,[]);assert.equal(view.expectedRevision,updated.expectedRevision);assert.equal((await store.resolveTask(task.id)).configurationKey,updatedKey);
+});

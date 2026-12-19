@@ -70,30 +70,9 @@ test('failed and interrupted runs remain visibly distinct from success', () => {
   assert(!workflowState('malicious success text').includes('success'));
 });
 
-test('workflow blocks invalid-origin forms and explains safe limits', async () => {
-  const vite = await createServer({configFile:false, optimizeDeps:{noDiscovery:true,include:[]}, server:{middlewareMode:true, ws:false}, appType:'custom'});
-  try {
-    const {ManualWorkflow} = await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
-    const insecure = renderToStaticMarkup(React.createElement(ManualWorkflow, {secure:false}));
-    assert.match(insecure, /页面来源不可用/);
-    assert(!insecure.includes('64 MiB'));
-    assert(!insecure.includes('4096'));
-    assert.match(insecure, /客户端加密/);
-    assert.match(insecure, /空间不足中止/);
-    assert.match(insecure, /不是硬磁盘配额/);
-    assert.match(insecure, /原子/);
-    assert(!insecure.includes('留下本次创建的部分目录'));
-    assert(!insecure.includes('<form'));
-    assert(!insecure.includes('type="password"'));
-    const secure = renderToStaticMarkup(React.createElement(ManualWorkflow, {secure:true}));
-    assert(secure.includes('<form'));
-    assert.match(secure, /任务主机/);
-    assert.match(secure, /来源共享/);
-    assert.match(secure, /<select\b[^>]*aria-label="来源共享"/);
-    assert.match(secure, /<select\b[^>]*aria-label="任务认证类型"/);
-  } finally {
-    await vite.close();
-  }
+test('alternate workflow delegates to production workspace without old credential forms',async()=>{
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{const {ManualWorkflow}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');const html=renderToStaticMarkup(React.createElement(ManualWorkflow,{secure:false}));assert.match(html,/页面来源不可用/);assert.match(html,/主导航/);assert(!html.includes('专用 Token'));assert(!html.includes('type="password"'));}finally{await vite.close();}
 });
 
 test('task summary uses actual run state and stable detail while hiding arbitrary errors', async () => {
@@ -118,16 +97,7 @@ test('task summary uses actual run state and stable detail while hiding arbitrar
   }
 });
 
-test('task editor loads saved non-secret configuration and requires an available source share',async()=>{
-  const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
-  try{
-    const {TaskEditor}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
-    assert.equal(typeof TaskEditor,'function');
-    const task={id:'saved-task',name:'Saved name',shareId:'old-share',source:'old/folder',connection:{host:'backup.example.com',port:8007,datastore:'example',namespace:'nested',authMethod:'password',username:'operator@pbs',fingerprint:''}};
-    const html=renderToStaticMarkup(React.createElement(TaskEditor,{task,shares:[{id:'old-share',label:'Available share',readable:true}]}));
-    for(const value of ['Saved name','old/folder','backup.example.com','operator@pbs','编辑备份任务','保存修改','取消编辑'])assert(html.includes(value));
-    assert(!html.includes('type="password"'));assert(!html.includes('name="secret"'));assert(!html.includes('任务令牌标识'));
-    const unavailable=renderToStaticMarkup(React.createElement(TaskEditor,{task,shares:[]}));
-    assert(!unavailable.includes('value="old-share"'));assert.match(unavailable,/选择已授权可读共享/);
-  }finally{await vite.close();}
+test('alternate task editor delegates typed source settings and preserves saved fixed-identity source',async()=>{
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{const {TaskEditor}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');const html=renderToStaticMarkup(React.createElement(TaskEditor,{task:{id:'saved',type:'backup',name:'Saved',config:{shareId:'old',source:'old/folder'},executionUid:1001},shares:[]}));assert(html.includes('Saved'));assert(html.includes('old/folder'));assert(html.includes('value="old"'));assert(!html.includes('name="secret"'));assert(!html.includes('name="host"'));}finally{await vite.close();}
 });

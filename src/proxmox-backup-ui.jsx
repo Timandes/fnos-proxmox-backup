@@ -1,12 +1,12 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {workflowMessage,workflowState} from './proxmox-backup-workflow-api.mjs';
-import {serverUrl} from './proxmox-backup-ui-state.mjs';
+import {serverUrl,scheduleLabel} from './proxmox-backup-ui-state.mjs';
 
-export function Time({value}){const date=new Date(value);return value&&Number.isFinite(date.getTime())?<time dateTime={date.toISOString()}>{date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}</time>:<>—</>;}
+export function Time({value}){const date=new Date(value);return value&&Number.isFinite(date.getTime())?<time dateTime={date.toISOString()}>{date.toLocaleString('zh-CN',{timeZone:'UTC',hour12:false})}</time>:<>—</>;}
 export function Badge({state}){return <span className={'pill '+({succeeded:'ok',failed:'bad',interrupted:'bad',running:'busy'}[state]??'')}>{state==='skipped'?'已跳过':workflowState(state)}</span>;}
 export function targetLabel(task,targets=[]){const c=targets.find(a=>a.id===task?.targetId);return c?`${c.host}:${c.port} · ${c.datastore} / ${c.namespace||'根命名空间'}`:'备份目标不可用';}
-export function sourceLabel(task,shares=[]){return `${shares.find(s=>s.id===task.shareId)?.label??'共享授权不可用'} / ${task.source||'共享根目录'}`;}
-export function TaskSummary({task,shares=[],targets=[]}){const target=targets.find(a=>a.id===task.targetId);return <div className="summary"><b>{task.name}</b><dl className="kv"><dt>来源</dt><dd>{sourceLabel(task,shares)}</dd><dt>目标</dt><dd>{targetLabel(task,targets)}</dd><dt>身份</dt><dd>{target?.authMethod==='password'?target.username:target?.tokenId??'—'}</dd><dt>计划</dt><dd>{task.schedule?.enabled?'每日定时':'手动执行'}</dd></dl></div>;}
+export function sourceLabel(task,shares=[]){const c=task.config??{};return `${shares.find(s=>s.id===(task.type==='restore'?c.destinationShareId:c.shareId))?.label??'授权共享'} / ${(task.type==='restore'?c.destination:c.source)||'共享根目录'}`;}
+export function TaskSummary({task,shares=[],targets=[]}){const target=targets.find(a=>a.id===task.targetId);return <div className="summary"><b>{task.name}</b><dl className="kv"><dt>来源</dt><dd>{sourceLabel(task,shares)}</dd><dt>目标</dt><dd>{targetLabel(task,targets)}</dd><dt>固定执行身份</dt><dd>{task.executionUid==null?'尚未绑定':`fnOS UID ${task.executionUid}`}</dd><dt>PBS 账户</dt><dd>{target?.authMethod==='password'?target.username:target?.tokenId??'—'}</dd><dt>计划</dt><dd>{scheduleLabel(task.schedule)}</dd></dl></div>;}
 export function Credential({kind,method='token'}){const label=`${kind}凭据（${method==='password'?'密码':'Token 密钥'}）`;return <label>{label}<RequiredMark/><input name="secret" aria-label={label} type="password" autoComplete="new-password" spellCheck={false} autoCapitalize="none" required maxLength="256"/><span className="hint">仅用于本次操作，提交后立即清空。</span></label>;}
 export function RequiredMark(){return <span className="required-mark" aria-hidden="true">*</span>;}
 export function ErrorNotice({code,server}){const href=serverUrl(server);return code?<div className="note error" role="alert"><p>{workflowMessage(code)}</p><details><summary>查看错误详情</summary><p>诊断代码：<code>{workflowMessage(code)===workflowMessage('unknown')?'unknown':code}</code></p><p>只展示脱敏分类，不包含原始命令和日志。</p></details>{href&&<p><a href={href} target="_blank" rel="noopener noreferrer">打开 PBS 服务器 ↗</a></p>}</div>:null;}

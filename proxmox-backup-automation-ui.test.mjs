@@ -17,70 +17,11 @@ function render(name, props) {
   return renderToStaticMarkup(React.createElement(subject[name], props));
 }
 
-test('automation defaults closed until backend capability verification and offers history refresh', () => {
-  const html = render('TaskAutomation', {task,secure:true});
-  assert.match(html, /定时/);
-  assert.match(html, /刷新运行记录/);
-  assert(!html.includes('type="password"'));
-  assert(!html.includes('name="secret"'));
-  assert(!html.includes('<form'));
-});
-
-test('available scheduling requires explicit timezone and a transient dedicated Token field', () => {
-  const html = render('ScheduleControls', {task,secure:true,capability:{available:true}});
-  for (const label of ['定时时间','定时时区','定时专用 Token 密钥','启用定时']) assert(html.includes(label));
-  const input = name => html.match(new RegExp(`<input\\b[^>]*name="${name}"[^>]*>`))?.[0] ?? '';
-  assert.match(input('time'), /type="time"/);
-  for(const [name,label] of [['time','定时时间'],['timeZone','定时时区'],['secret','定时专用 Token 密钥']])assert(input(name).includes('aria-label="'+label+'"'),'required marks must not change the stable accessible field name');
-  assert.match(input('timeZone'), /required=""/);
-  assert(!/value="[^"]+"/.test(input('timeZone')));
-  assert.match(input('secret'), /type="password"/);
-  assert.match(input('secret'), /autoComplete="new-password"/);
-  for(const [,label] of html.matchAll(/<label>(.*?)<\/label>/gs))if(label.includes('required=""'))assert.match(label,/>\*<\/span>/);
-  assert(!input('secret').includes('value='));
-  for (const detail of ['每天','夏令时','首次','60 秒','忙碌','不补跑','重启','停服']) assert(html.includes(detail));
-});
-
-test('unavailable or insecure scheduling never renders a credential enablement form', () => {
-  for (const reason of ['credential_unavailable','authorization_unavailable','synthetic-sensitive-reason']) {
-    const html = render('ScheduleControls', {task,secure:true,capability:{available:false,reason}});
-    assert.match(html, /安全凭据服务或权限核验不可用，定时执行保持关闭/);
-    assert(!html.includes('type="password"'));
-    assert(!html.includes('<form'));
-    assert(!html.includes('synthetic-sensitive-reason'));
-  }
-  const html = render('ScheduleControls', {task,secure:false,capability:{available:true}});
-  assert.match(html, /页面来源不可用/);
-  assert(!html.includes('<form'));
-  assert(!html.includes('name="secret"'));
-});
-
-test('manual backup, dedicated Token and explicit namespace are prerequisites to enabling', () => {
-  for (const [modified, reason] of [
-    [{...task,manualBackupAt:undefined}, /成功手动备份/],
-    [{...task,connection:{authMethod:'password',namespace:'dedicated'}}, /专用 Token/],
-    [{...task,connection:{authMethod:'token',namespace:''}}, /非空命名空间/],
-  ]) {
-    const html = render('ScheduleControls', {task:modified,secure:true,capability:{available:true}});
-    assert.match(html, /<fieldset\b[^>]*disabled=""/);
-    assert.match(html, reason);
-  }
-  assert.match(render('ScheduleControls', {task,secure:true,disabled:true,capability:{available:true}}),
-    /<fieldset\b[^>]*disabled=""/);
-});
-
-test('enabled schedules show timezone and next run while busy tasks cannot be disabled', () => {
-  const enabled = {...task,schedule:{enabled:true,time:'02:00',timeZone:'Asia/Shanghai',nextRunAt:'2026-12-06T18:00:00.000Z'}};
-  const html = render('ScheduleControls', {task:enabled,secure:true,capability:{available:true}});
-  assert.match(html, /Asia\/Shanghai/);
-  assert.match(html, /2026-12-06T18:00:00.000Z/);
-  assert.match(html, /02:00:00（Asia\/Shanghai）/);
-  assert.match(html, /关闭定时/);
-  assert(!html.includes('name="secret"'));
-  assert.match(html, /不取消/);
-  const busy = render('ScheduleControls', {task:{...enabled,state:'running'},secure:true,capability:{available:false}});
-  assert.match(busy, /<button\b[^>]*disabled=""[^>]*>关闭定时/);
-  assert.match(busy, /等待当前操作结束/);
+test('automation delegates to unified forms using saved target credentials',()=>{
+ const html=render('ScheduleControls',{task:{...task,schedule:null},secure:true,capability:{available:true}});
+ assert(html.includes('每日'));assert(html.includes('每周'));assert(html.includes('每月'));assert(html.includes('高级 Cron'));assert(!html.includes('type="password"'));assert(!html.includes('专用 Token'));
+ const unavailable=render('ScheduleControls',{task:{...task,schedule:null},secure:true,capability:{available:false}});assert(unavailable.includes('已保存计划保持原状'));
+ const insecure=render('ScheduleControls',{task,secure:false});assert(insecure.includes('页面来源不可用'));assert(!insecure.includes('<form'));
 });
 
 test('history renders safe states, trigger labels and fixed diagnostic messages', () => {
@@ -102,26 +43,4 @@ test('history renders a bounded list and an explicit empty state', () => {
   const html = render('RunHistory', {runs});
   assert.equal((html.match(/<li\b/g) ?? []).length, 50);
   assert.match(render('RunHistory', {runs:[]}), /暂无运行记录/);
-});
-
-test('schedule submission sends only selected local time and clears Token before transport', async t => {
-  assert.equal(typeof subject.saveTaskSchedule, 'function');
-  const fields = {secret:{value:'synthetic-dedicated-secret'},time:{value:'02:30'},timeZone:{value:'Asia/Shanghai'}};
-  const form = {elements:{namedItem:name => fields[name]}};
-  let calls = 0;
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    calls += 1;
-    assert.equal(fields.secret.value, '');
-    assert.equal(url, './api/tasks/fixture%2Ftask/schedule');
-    assert.equal(options.method, 'POST');
-    assert.deepEqual(JSON.parse(options.body), {enabled:true,time:'02:30',timeZone:'Asia/Shanghai',secret:'synthetic-dedicated-secret'});
-    return {ok:true,json:async () => ({task:{...task,schedule:{enabled:true}}})};
-  });
-  const result = await subject.saveTaskSchedule(form, {...task,id:'fixture/task'}, true);
-  assert.equal(result.task.schedule.enabled, true);
-  assert.equal(calls, 1);
-  fields.secret.value = 'synthetic-rejected-secret';
-  await assert.rejects(subject.saveTaskSchedule(form, task, false), {code:'secure_context_required'});
-  assert.equal(fields.secret.value, '');
-  assert.equal(calls, 1);
 });
