@@ -29,23 +29,25 @@
 
 沿用现有概念，不做命名迁移：
 
-- BackupTask：备份任务定义，保存来源、目标引用、时间配置及执行策略。
+- Task：本轮推荐统一任务定义，type=backup/restore；BackupTask 与 RestoreTask 表示其类型化视图，不是两张彼此独立的任务主表。此统一模型是用户本轮提出的方案，作者推荐，尚未把问句标成整体批准。
+- BackupTask：Task(type=backup)，保存备份来源、目标引用、时间配置及执行策略。
+- RestoreTask：Task(type=restore)，保存目标、快照、归档及恢复目的地，是有明确任务归属的恢复定义。
 - Run：任务的一次执行尝试，手动和定时都产生 Run；它是业务实例，不等于某一个 OS 进程或某一次 CLI 调用。
 - 执行记录：Run 的持久化表示，从接收、等待到运行、结束持续更新同一 Run 身份，不再另造 RunRecord 实体复制状态。
 - worker / CLI：实现 Run 的执行进程；一个 Run 可能先后调用多个 CLI 命令。
 
 尚未开始就因冲突、过期或关闭而跳过/取消的 Run 也保留执行记录，startedAt 为空，不能把等待或处置时刻伪造为真正开始时间。这是执行层的记录规则，不要求调度侧创建或维护 Run 生命周期。
 
-现有 Run 包含 backup 和 restore 记录，保留其 kind、历史 ID、任务归属和结果；本次只增加自动备份，不增加定时恢复。runs 表、/tasks/:id/runs 接口及现有“运行记录”界面用语不因本次讨论更名；“执行记录”仅作为同义说明，不新增一份重复实体。
+现有 Run 包含 backup 和 restore 记录，保留其 kind、历史 ID和结果；当前代码尚无 tasks.type，新模型及旧记录如何映射仍是设计/兼容工作，不声称已实现。本次只增加自动备份，不增加定时恢复。runs 表、/tasks/:id/runs 接口及现有“运行记录”界面用语不因术语讨论更名；“执行记录”仅作为同义说明，不新增一份重复实体。
 
-## 3. E&R：已确认的任务内 JSON 方案
+## 3. E&R：统一 Task/type 的推荐方案
 
-用户已选择 schedule JSON。Schedule 和 ExecutionPolicy 是 BackupTask 的子配置，不各自当作可独立管理的实体；一份任务有零或一份时间配置。
+用户已选择每任务零或一份 schedule JSON。下图把用户本轮提出的统一 Task/type 模型作为推荐候选：Schedule 和 ExecutionPolicy 都是 Task 子配置，type-specific config 保存具体操作定义。JSON 时间配置已确认，通用任务建模仍列 P5，不混为一次对所有产品规则的批准。
 
 ```mermaid
 erDiagram
-    BACKUP_TARGET ||--o{ BACKUP_TASK : "被任务引用"
-    BACKUP_TASK ||--o{ RUN : "每次执行形成"
+    BACKUP_TARGET ||--o{ TASK : "被任务引用"
+    TASK ||--o{ RUN : "每次执行形成"
 
     BACKUP_TARGET {
         string id PK
@@ -54,13 +56,12 @@ erDiagram
         string credential
         int revision
     }
-    BACKUP_TASK {
+    TASK {
         string id PK
         string name
-        string shareId
-        string source
+        string type "backup或restore"
         string targetId FK
-        string backupId
+        json config "按类型保存来源或快照及恢复目的地"
         json schedule "是否启用、简单或cron规则、时区"
         json execution "超时上限、同任务冲突策略"
         int revision
@@ -69,7 +70,7 @@ erDiagram
     RUN {
         string id PK
         string taskId FK
-        string kind "backup或兼容的restore记录"
+        string kind "可保留本次任务类型快照"
         string trigger "manual或schedule"
         string state
         string requestedAt "UTC"
@@ -86,9 +87,13 @@ erDiagram
     }
 ```
 
-一个 BackupTarget 可被多份 BackupTask 引用；一份 BackupTask 产生多份 Run。Run 关联任务并保存执行时的配置版本、非秘密目标摘要和冲突处置原因，目标后来修改不能改写历史。previousRunId 是可选历史关联，不要求用户为查看执行记录再管理另一套实体。
+一个 BackupTarget 可被多个 Task 引用；一个 Task 产生多个 Run；每个 Run 通过非空 taskId 关联唯一 Task。该 Task.type 决定执行定义：备份 Run 属于备份 Task，恢复 Run 属于恢复 Task，不再把恢复作为某个备份 Task 的另一种执行。若 Run.kind 为兼容或历史展示而保留，它只是本次任务类型快照，不能借此让新建的 restore Run 归属 backup Task。
 
-图中 kind=restore 关联 taskId 是现有实现，不是用户已确认“恢复必须属于备份任务一次执行”。现有恢复从 Task 取得目标身份和备份组，限定可选快照，并复用执行记录机制；这是历史实现的复用，并非调度模型所必需。用户本轮对此提出疑问，因此恢复与 BackupTask 的业务关系列入 P5 待重新确定，不能把保留旧历史等同于必须沿用其未来领域关系。
+Task 共享 id、name、type、targetId、schedule、execution 等概念；config 的具体 JSON/列映射留实施计划，按 type 分别校验。备份配置例如 shareId、source、backupId、archive；恢复配置例如 snapshot、archive、destinationShareId、destination。目标凭据仍只属于 BackupTarget。
+
+统一类型模型不增加本轮功能范围：本次仍只为 type=backup 注册自动计划，type=restore 按需手动执行；是否未来支持定时恢复不由增加 type 字段自动决定。实际调度注册筛选同时检查任务类型和 schedule.enabled。
+
+Run 保存执行时的配置版本、非秘密目标摘要和冲突处置原因，任务后来修改不能改写历史。previousRunId 是可选历史关联，不要求用户为查看执行记录再管理另一套实体。恢复 Task 可保留来源备份任务的可选追溯信息，但它是自身 Run 的执行归属，原备份任务不是恢复 Run 的 owner。
 
 任务引用目标，不复制凭据。采用 JSON 时没有独立 scheduleId；Run 用 taskId、scheduleRevision、scheduledAt 标识关联的自动触发。一次触发的 IPC 重投是同一个 Run 的幂等接收，不新建重复执行实例；不同的真实触发才适用用户选择的冲突策略。
 
@@ -123,6 +128,14 @@ erDiagram
 JSON 不负责计时。启动时查询启用计划并注册到 node-cron，修改/关闭/删除时按任务和版本更新框架任务，不反复全表扫描来判断到点。可用 json_extract(schedule,'$.enabled')=1 筛选，并对同一表达式建立 SQLite 索引，不需要冗余开关。
 
 此前仅做过本机 Node 22.23.3 的内存 SQLite 验证：合成任务筛选正确，EXPLAIN QUERY PLAN 显示命中表达式索引；没有改产品库，也不代表最低 Node、真实库规模或 NAS 性能已验收。
+
+### 3.2 任务领域模型的方案比较
+
+| 方案 | 收益/代价 | 当前结论 |
+| --- | --- | --- |
+| 现有备份 Task 下用 Run.kind 同时记录备份和恢复 | 复用上下文简单，但任务定义与执行类型的关系容易混淆 | 当前已实现，不作为作者的新推荐 |
+| BackupTask 与 RestoreTask 各有独立主表，Run 分别关联 | 业务区分清楚，但需要多种 owner/FK 或重复任务公共字段 | 此前提议未补齐物理归属，不再推荐 |
+| 统一 tasks，type=backup/restore，所有 Run.taskId 指向 tasks.id | 公共执行机制和 FK 统一，类型定义分明，不产生无任务归属的 Run | 用户本轮提出，作者推荐，P5 待确认 |
 
 ## 4. Approaches：已选择的调度方式及边界
 
@@ -171,7 +184,7 @@ node-cron 当前文档的 missedExecutionTolerance 默认约 1000ms，不能默�
 
 ### 5.1 用户可选的同任务策略：已确认
 
-每份 BackupTask 可配置 execution.overlapPolicy，策略由执行侧应用。两个选项均必须实现，默认选项、是否允许手动单次覆盖及适用范围尚待确认。作者建议本次策略只针对 kind=backup 的 Run；旧恢复记录兼容为 Run 不表示自动备份获得终止恢复的权限。恢复与备份间的真实资源冲突另做互斥，不能用 replace 绕过：
+任务可配置 execution.overlapPolicy，策略由执行侧应用。两个选项均必须实现，默认选项、是否允许手动单次覆盖及适用范围尚待确认。统一 Task 模型下，重复启动判定仍按同一 taskId；备份 Task 与恢复 Task 各有自己的 ID，不因来源相同而当成同一个任务。恢复与备份间的真实资源冲突另做互斥，不能用 replace 绕过：
 
 | 策略 | 前一个 Run 尚未结束时的处理 |
 | --- | --- |
@@ -186,19 +199,19 @@ replace 不表示发出 kill 就立即启动新进程。旧进程未退出、终
 
 同任务检查、策略判定、旧 Run 终态确认和新 Run 领取必须串行化/原子化，防止两个同时到来的手动/自动请求都判断“可以启动”。更新状态的短事务不能跨越等待进程退出。进程退出与记录写入发生竞态时，以实际观察到的结果为准，不能把已经成功结束的旧 Run 又改成“已终止”。
 
-同任务 identity 使用稳定 BackupTask.id，改名不绕过互斥。重复派发同一个幂等标识不能套用 replace 去杀自己。前一个未结束指包括等待、运行和停止中；用户选择 replace 时取消等待 Run 不需要杀进程。已结束或被历史裁剪的记录不是并发锁的唯一依据。
+同任务 identity 使用稳定 Task.id，改名不绕过互斥。重复派发同一个幂等标识不能套用 replace 去杀自己。前一个未结束指包括等待、运行和停止中；用户选择 replace 时取消等待 Run 不需要杀进程。已结束或被历史裁剪的记录不是并发锁的唯一依据。
 
-作者建议同一策略适用于手动和自动备份 Run，按任务配置且默认 skip；默认值、手动单次覆盖及 kind=backup 范围列入 P5，仍待用户确认。实际相同备份组或冲突恢复目的地仍须单独保护，不能因 taskId 不同就忽略底层资源冲突。
+作者建议按 Task 配置执行策略，手动和自动备份 Run 共用其定义；恢复 Task 若再次手动执行也使用自身策略。默认 skip、手动单次覆盖和统一策略适用范围仍列 P5 待确认，不因推荐统一数据模型自动采纳全部策略默认值。实际相同备份组或冲突恢复目的地仍须单独保护，不能因 taskId 不同就忽略底层资源冲突。
 
 ### 5.2 为何现有恢复 Run 关联 BackupTask：待重新确定的领域边界
 
 现有 restore(uid,id,...) 以任务 ID 为入口：从该 Task 取得 Target 凭据和 backupId，只接受该备份组中查询到的快照；之后调用与备份相同的 perform/record，把 taskId 与 kind=restore 写到 runs。这样复用了目标上下文、快照范围校验、鉴权、错误处理和任务详情历史。它不表示恢复使用任务的源目录，也不表示恢复由计划自动触发。
 
-这是手动备份/快照/恢复闭环阶段的实现复用，不是备份调度必须这样建模。用户本轮问的是现状与原因，未批准扩大重构范围。P5 新增两种业务方案待选：保留当前 taskId 归属但按 kind 区分冲突；或把恢复作为独立任务定义，直接关联目标、快照和恢复目的地，原 BackupTask 仅作为可选来源关联，不参与备份任务的重复执行策略。作者倾向后一种，语义更明确，但不擅自新增恢复任务表、修改 API 或删除旧恢复历史。
+这是手动备份/快照/恢复闭环阶段的实现复用，不是备份调度必须这样建模。本轮用户提出统一 Task、按 type 区分 backup/restore，作者推荐按第 3 节收敛该候选，保留非空 Run.taskId，不新造两套独立任务主表。用户的讨论问句尚未被标记为设计整体批准，未实施表或 API 修改。
 
-独立恢复候选方案需要补齐任务归属，不能只说“恢复 Run 的 taskId 可为空”。作者建议用 RestoreTask 表达一次性的恢复定义，保存目标、快照、归档和恢复目的地；用户明确提交恢复时创建这份定义，再执行形成 Run。其原 BackupTask 仅是可选来源关联，RestoreTask 才是执行归属。逻辑关系为 BackupTask → 备份 Run、RestoreTask → 恢复 Run。是否采用该候选、任务是否需要统一父实体及物理表/FK 如何映射，须在 P5 选定业务关系后再设计；本稿没有批准创建新表或放宽当前 runs.task_id 非空约束。
+此前“一次性恢复”是指按需完成一次恢复意图，不等于任务执行后自动删除，也不等于 Task 与 Run 必须一对一。作者建议用户提交恢复时创建 Task(type=restore)，保存操作定义和历史；若用户显式重试同一任务，则形成新的 Run，旧 Run 保持。这不是自动重试承诺，P8 的失败重试策略仍暂缓。已有新目录不覆盖的恢复约束保留，不因重试生成新 Run 就允许覆盖恢复结果。
 
-因此“不允许自动替换恢复”原本只是避免把恢复误当作前一个备份 Run 的建议，不是已经确认的独立产品限制。备份与恢复各自的执行归属和真实资源互斥，应在 P5 明确后再定。
+BackupTask / RestoreTask 在该候选中是同一 Task 的不同类型视图；每个 Run 始终有自己的 Task。恢复 Task 可以追溯来源 BackupTask，但来源 BackupTask 不成为恢复 Run 的执行 owner。因此不需要另增一条“备份任务可以/不可以替换来源相同的恢复”的特殊业务规则，同任务策略只看真正归属的 Task.id。是否最终采用统一模型仍列 P5。
 
 ## 6. 整次 Run 超时：等待计入预算
 
@@ -258,7 +271,7 @@ replace 不表示发出 kill 就立即启动新进程。旧进程未退出、终
 | P2 | 范围已确认，月度细节待细化 | 简单提供每日/每周/每月；高级直接填写原始 cron，只做框架原生语法校验；不再限制五段或分钟精度。月度选日/月底与短月行为尚未确认 |
 | P3 | DST 已确认，其余为实现责任 | 调度延迟与执行等待分别记录；框架精度/容忍配置由实施者负责，按既有 deadline 处理剩余预算，不再另问一个允许迟到阈值 |
 | P4 | 定时额度与手动独立已确认，其他部分待确认 | 并发仅限定时；手动不计额度、不进入定时等待队列。定时默认 2、范围 1–8、设置入口、定时 FIFO、降低上限不杀活动项仍是建议；撤回替换预留名额规则 |
-| P5 | 两种策略已确认，默认值和恢复领域关系待确认 | 建议按任务配置、默认 skip、手动/自动备份统一，不提供单次临时覆盖。恢复可保留现有 BackupTask 归属，或独立为 RestoreTask 再形成 Run；作者推荐后者，不推荐无任务归属的恢复 Run，尚未采纳 |
+| P5 | 两种策略已确认，默认值和统一任务模型待确认 | 用户提出统一 tasks.type=backup/restore，所有 Run.taskId 关联 tasks.id；作者推荐，BackupTask/RestoreTask 只是类型视图。恢复按需创建定义，显式重试形成新 Run 的交互仍属建议；默认 skip、手动/自动策略统一及单次覆盖仍待确认 |
 | P6 | 用户超时上限的默认值与修改入口 | 默认 10 分钟，在任务执行配置中修改；每次按实际调度间隔封顶并展示有效上限 |
 | P7 | 手动 Run 与计划开关/下一自动触发 | 建议手动也按当前相邻间隔限制时长，但不强制在下一自动时刻前结束；到点冲突交给用户策略；关闭计划不取消手动等待 Run |
 | P8 | 运行失败是否暂停计划、是否立即重试 | 当前 Run 失败，计划继续，下周期重检；不立即重试 |
@@ -295,3 +308,5 @@ replace 不表示发出 kill 就立即启动新进程。旧进程未退出、终
 - [Node 定时器](https://nodejs.org/api/timers.html)：计时回调尽量接近目标时刻，但不保证绝对精确的唤醒时间。
 
 此前独立审阅提出 replace 与满额队列的交接、恢复是否纳入替换两项边界。本轮确认手动独立于定时并发额度，撤回替换预留名额提议，区分调度延迟与执行等待，并记录现有恢复归属的实现原因及待选领域方案。未把用户问句当成采纳，也不推进暂缓的 P6–P11。
+
+随后按用户关于一次性恢复与统一 Task/type 的问题，将推荐 E&R 调整为通用 Task → Run；不把“单次恢复意图”等同于一次执行后自动删除，也不允许无任务归属的 Run。统一模型和重试交互仍是候选，历史归属迁移随 P11 后续确定，不在本轮假设已解决。
