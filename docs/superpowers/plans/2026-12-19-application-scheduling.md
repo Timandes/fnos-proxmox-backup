@@ -118,7 +118,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 ## Task 3：原子 SQLite v2 升级与旧 JSON 首次导入
 
-**Files:** Create `proxmox-backup-schema.mjs`, `proxmox-backup-store-upgrade.mjs`, `proxmox-backup-store-upgrade.test.mjs`; Modify `proxmox-backup-store.mjs`, `proxmox-backup-migration.mjs`, `proxmox-backup-store.test.mjs`, `proxmox-backup-migration.test.mjs`。
+**Files:** Create `proxmox-backup-schema.mjs`, `proxmox-backup-store-upgrade.mjs`, `proxmox-backup-store-upgrade.test.mjs`; Modify `proxmox-backup-store.mjs`, `proxmox-backup-migration.mjs`, `proxmox-backup-store.test.mjs`, `proxmox-backup-migration.test.mjs`, `proxmox-backup-state-safety.test.mjs`, `proxmox-backup-workflow.test.mjs`, `test-fixtures/state.mjs`（替换引用已删除 manual_at/manual_for 的合成 SQL 夹具，保留实质失败关闭断言）；必要时在 `proxmox-backup-workflow.mjs` 仅增加旧内部 tick 的实际 occurrence 元数据传递，不提前改造执行或放宽新 Run 校验。
 
 **Interfaces:** Consumes Task 2 类型/校验；Produces `upgradeStore({database,stateDir,clock,failpoint}):Promise<{fromVersion,toVersion,backupPath}>`、`readLegacyState(stateDir):Promise<{targets,tasks,runs}>` 的 v2 归一化输出；`createStateStore().init()` 保证任何工作线程或调度注册前完成升级。failpoint 仅测试依赖注入，不能通过请求启用。
 

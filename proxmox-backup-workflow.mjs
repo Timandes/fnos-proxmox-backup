@@ -83,9 +83,10 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
  const targetFor=async task=>{const target=(await store.listTargets()).find(a=>a.id===task.targetId);if(!target)fail('target_not_found',404);return target;};
  const virtual=(task,target)=>({...task,connection:Object.fromEntries(['host','port','datastore','namespace','authMethod','tokenId','username','fingerprint'].filter(k=>target[k]!==undefined).map(k=>[k,target[k]]))});
  const keyOf=(task,target)=>executionKey(task,target);
- async function record(task,kind,trigger,state,detail){
-  const target=await targetFor(task),run={id:randomUUID(),taskId:task.id,kind,trigger,state,startedAt:stamp(),...(state!=='running'?{finishedAt:stamp()}:{}),...(detail?{detail}:{}),configurationKey:keyOf(task,target),targetId:target.id,targetRevision:target.revision,targetName:target.name,targetSummary:`${target.host}:${target.port} · ${target.datastore} / ${target.namespace||'根命名空间'}`};
-  await store.upsertRun(run);return run;
+ const occurrenceOf=task=>{const scheduledAt=task.schedule.nextRunAt;return {scheduledAt,triggeredAt:stamp(),nextScheduledAt:nextOccurrence(calendarOf(task.schedule),Date.parse(scheduledAt)),triggerKey:task.id+':'+task.scheduleRevision+':'+scheduledAt};};
+ async function record(task,kind,trigger,state,detail,occurrence){
+  const target=await targetFor(task),run={id:randomUUID(),taskId:task.id,kind,trigger,state,...(occurrence??{}),startedAt:stamp(),...(state!=='running'?{finishedAt:stamp()}:{}),...(detail?{detail}:{}),configurationKey:keyOf(task,target),targetId:target.id,targetRevision:target.revision,targetName:target.name,targetSummary:`${target.host}:${target.port} · ${target.datastore} / ${target.namespace||'根命名空间'}`};
+  return store.upsertRun(run);
  }
  async function init(){
   if(initializing)return initializing;
@@ -98,9 +99,9 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
    credentials??=createCredentialVault({stateDir:join(await realpath(stateDir),'credentials')});
    for(const task of await store.listTasks())if(task.schedule.enabled){
     if(!(await credentials.capabilities()).available||typeof authorizeScheduled!=='function'){
-     await record(task,'backup','schedule','skipped','credential_unavailable');await store.saveSchedule(task.id,{enabled:false});await credentials.remove(task.id).catch(()=>{});
+     await record(task,'backup','schedule','skipped','credential_unavailable',occurrenceOf(task));await store.saveSchedule(task.id,{enabled:false});await credentials.remove(task.id).catch(()=>{});
     }else if(Date.parse(task.schedule.nextRunAt)<clock()){
-     await record(task,'backup','schedule','skipped','schedule_missed');await store.saveSchedule(task.id,{...task.schedule,nextRunAt:nextOccurrence(calendarOf(task.schedule),clock())});
+     await record(task,'backup','schedule','skipped','schedule_missed',occurrenceOf(task));await store.saveSchedule(task.id,{...task.schedule,nextRunAt:nextOccurrence(calendarOf(task.schedule),clock())});
     }
    }
   })();return initializing;
@@ -129,16 +130,16 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
    if(files.some(file=>file.filename==='data.pxar.didx'))result.push({snapshot,archives:['data.pxar']});if(result.length>=1000)break;
   }return result;
  }
- async function perform(uid,id,kind,body,signal,action,trigger='manual',locked=false,scheduledSecret){
+ async function perform(uid,id,kind,body,signal,action,trigger='manual',locked=false,scheduledSecret,occurrence){
   const execute=async()=>{
    const current=await find(id);requireRevision(current,body);
-   const run=await record(current,kind,trigger,'running');
+   const run=await record(current,kind,trigger,'running',undefined,occurrence);
    try{
     const {task,credential}=await resolveExecution(uid,id,body,scheduledSecret);
     if(!await ensureCli())fail('cli_unavailable',503);
     Object.assign(run,await action(task,credential));run.state='succeeded';
    }catch(error){run.state=error.code==='operation_interrupted'?'interrupted':'failed';run.detail=safeDetail(error.code);run.finishedAt=stamp();await store.upsertRun(run);throw Object.assign(new Error(run.detail),{code:run.detail,status:error.status??502});}
-   run.finishedAt=stamp();await store.upsertRun(run);return run;
+   run.finishedAt=stamp();return store.upsertRun(run);
   };return locked?execute():exclusive(execute);
  }
  const api={
@@ -178,14 +179,14 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
    if(ticking||stopped)return;ticking=true;
    try{
     await init();let reserved=busy;
-    const occurrences=(await store.listTasks()).filter(t=>t.schedule.enabled).map(task=>{const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy:reserved});if(decision==='run')reserved=true;return {task,decision};});
-    for(const {task,decision} of occurrences){
+    const occurrences=(await store.listTasks()).filter(t=>t.schedule.enabled).map(task=>{const decision=dueDecision({nextRunAt:task.schedule.nextRunAt,now:clock(),busy:reserved});if(decision==='run')reserved=true;return {task,decision,occurrence:occurrenceOf(task)};});
+    for(const {task,decision,occurrence} of occurrences){
      if(decision==='wait')continue;
-     if(busy){if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await record(task,'backup','schedule','skipped',decision==='missed'?'schedule_missed':'schedule_blocked');}continue;}
+     if(busy){if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await record(task,'backup','schedule','skipped',decision==='missed'?'schedule_missed':'schedule_blocked',occurrence);}continue;}
      try{await exclusive(async()=>{
       const fresh=await find(task.id);if(!fresh.schedule.enabled||fresh.schedule.nextRunAt!==task.schedule.nextRunAt)return;
       await store.saveSchedule(task.id,{...fresh.schedule,nextRunAt:nextOccurrence(calendarOf(fresh.schedule),clock())});
-      if(decision!=='run'){await record(fresh,'backup','schedule','skipped',decision==='blocked'?'schedule_blocked':'schedule_missed');return;}
+      if(decision!=='run'){await record(fresh,'backup','schedule','skipped',decision==='blocked'?'schedule_blocked':'schedule_missed',occurrence);return;}
       let secret='';const previous=fresh.lastRun?.id;
       try{
        if(!(await api.scheduling()).available)fail('credential_unavailable',503);
@@ -194,15 +195,15 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
        secret=await credentials.get(binding(virtual(fresh,await targetFor(fresh)),fresh.schedule.ownerUid));
        if(stopped)fail('operation_interrupted',409);
        const controller=new AbortController();controllers.add(controller);
-       try{await api.backup(fresh.schedule.ownerUid,fresh.id,{},controller.signal,'schedule',true,secret);}finally{controllers.delete(controller);}
-      }catch(e){if((await find(task.id)).lastRun?.id===previous)await record(fresh,'backup','schedule','failed',safeDetail(e.code));await store.saveSchedule(task.id,{enabled:false});await credentials.remove(task.id).catch(()=>{});}finally{secret='';}
-     });}catch(e){if(e.code!=='operation_busy')throw e;if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await record(task,'backup','schedule','skipped','schedule_blocked');}}
+       try{await api.backup(fresh.schedule.ownerUid,fresh.id,{},controller.signal,'schedule',true,secret,occurrence);}finally{controllers.delete(controller);}
+      }catch(e){if((await find(task.id)).lastRun?.id===previous)await record(fresh,'backup','schedule','failed',safeDetail(e.code),occurrence);await store.saveSchedule(task.id,{enabled:false});await credentials.remove(task.id).catch(()=>{});}finally{secret='';}
+     });}catch(e){if(e.code!=='operation_busy')throw e;if(!pendingOccurrences.has(task.id)){pendingOccurrences.set(task.id,task.schedule.nextRunAt);await record(task,'backup','schedule','skipped','schedule_blocked',occurrence);}}
     }
    }finally{ticking=false;}
   },
   stop(){stopped=true;lifetime.abort();for(const c of controllers)c.abort();},
   async close(){api.stop();await store.close();},
-    async backup(uid,id,body,signal,trigger='manual',locked=false,scheduledSecret){
+    async backup(uid,id,body,signal,trigger='manual',locked=false,scheduledSecret,occurrence){
       if(!inputKeys(body,['expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       return perform(uid,id,'backup',body,signal,async(task,credential)=>{
@@ -216,7 +217,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
           if(!(await snapshotsFor(task,credential,signal)).some(row=>row.snapshot===snapshot))fail('cli_failed',502);
           return {snapshot,archive:'data.pxar'};
         }finally{await rm(stage,{recursive:true,force:true});}
-      },trigger,locked,scheduledSecret);
+      },trigger,locked,scheduledSecret,occurrence);
     },
     async snapshots(uid,id,body,signal){
       if(!inputKeys(body,['expectedRevision']))fail('invalid_task');

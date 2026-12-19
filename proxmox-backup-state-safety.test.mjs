@@ -12,29 +12,29 @@ const metadata={name:'Synthetic state safety',shareId:'fixture',source:'',connec
 async function fixture(t){
  const stateDir=await fs.realpath(await fs.mkdtemp(join(tmpdir(),'pb-state-safety-')));await fs.chmod(stateDir,0o700);t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
  const credentials={capabilities:async()=>({available:true}),put:async()=>{},remove:async()=>{},get:async()=>{throw new Error('Blocked occurrence must never acquire a credential.');}};
- const options={stateDir,clock:()=>now,shares:{resolve:async()=>({path:'/synthetic'})},credentials,authorizeScheduled:async()=>true};
+ let current=now;const advance=()=>{current=now+60000;};
+ const options={stateDir,clock:()=>current,shares:{resolve:async()=>({path:'/synthetic'})},credentials,authorizeScheduled:async()=>true};
  const workflow=createWorkflow(options),task=await createTask(workflow,metadata);
- return {stateDir,options,workflow,task};
+ return {stateDir,options,workflow,task,advance};
 }
 async function ready(stateDir,ids){
- const store=createStateStore({stateDir});try{for(const id of ids){const {configurationKey}=await store.resolveTask(id);
-  alterTasks(stateDir,row=>row.id!==id?row:{...row,manual_at:new Date(now-60000).toISOString(),manual_for:configurationKey,schedule:JSON.stringify({enabled:true,time:'00:00',timeZone:'UTC',ownerUid:1000,nextRunAt:new Date(now).toISOString()})});
- }}finally{await store.close();}
+ for(const id of ids)alterTasks(stateDir,row=>row.id!==id?row:{...row,execution_uid:1000,schedule:JSON.stringify({enabled:true,mode:'simple',timeZone:'UTC',simple:{frequency:'daily',time:'00:01'}})});
 }
 test('a busy scheduled occurrence cannot restore enabled disk state after the administrator disables it',{timeout:10000},async t=>{
- const {stateDir,options,task}=await fixture(t);await ready(stateDir,[task.id]);
+ const {stateDir,options,task,advance}=await fixture(t);await ready(stateDir,[task.id]);
  let entered,release;const atRemove=new Promise(r=>entered=r),hold=new Promise(r=>release=r);
  const workflow=createWorkflow({...options,credentials:{...options.credentials,remove:async()=>{entered();await hold;}}});await workflow.list();
  const disabling=workflow.configureSchedule(1000,task.id,{enabled:false});await atRemove;
- try{await workflow.tick();}finally{release();}await disabling;
+ try{advance();await workflow.tick();}finally{release();}await disabling;
  assert.equal((await workflow.list())[0].schedule.enabled,false);assert.equal((await publicState(stateDir))[0].schedule.enabled,false);
 });
 test('one due batch claims the executor once and skips other simultaneous occurrences',async t=>{
- const {stateDir,options,workflow:setup,task}=await fixture(t);
+ const {stateDir,options,workflow:setup,task,advance}=await fixture(t);
  const second=await createTask(setup,{...metadata,name:'Second daily',connection:{...metadata.connection,tokenId:'fixture@pbs!second'}});
  await ready(stateDir,[task.id,second.id]);let reads=0;
  const workflow=createWorkflow({...options,credentials:{...options.credentials,get:async()=>{reads++;throw Object.assign(new Error('credential_unavailable'),{code:'credential_unavailable'});}}});
- await workflow.tick();assert.equal(reads,1);assert.equal((await workflow.runs(task.id))[0].state,'failed');assert.equal((await workflow.runs(second.id))[0].detail,'schedule_blocked');
+ await workflow.list();advance();await workflow.tick();assert.equal(reads,1);assert.equal((await workflow.runs(task.id))[0].state,'failed');assert.equal((await workflow.runs(second.id))[0].detail,'schedule_blocked');
+ for(const id of [task.id,second.id]){const r=(await workflow.runs(id))[0];assert.equal(r.scheduledAt,'2030-01-01T00:01:00.000Z');assert.equal(r.nextScheduledAt,'2030-01-02T00:01:00.000Z');assert.equal(r.triggerKey,id+':1:2030-01-01T00:01:00.000Z');}
 });
 async function malformed(t,id){
  const stateDir=await fs.mkdtemp(join(tmpdir(),'pb-legacy-bad-'));await fs.chmod(stateDir,0o700);t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
@@ -46,3 +46,9 @@ async function malformed(t,id){
 }
 test('legacy lastRun without a valid run id cannot publish arbitrary diagnostic or absolute path fields',async t=>malformed(t,'legacy-invalid-id'));
 test('legacy lastRun with a valid UUID still rejects raw diagnostics using a fixed storage error',async t=>malformed(t,randomUUID()));
+
+test('scheduled perform keeps captured occurrence after advancing the task next time',async t=>{
+ const {stateDir,options,task,advance}=await fixture(t);await ready(stateDir,[task.id]);
+ const workflow=createWorkflow({...options,ensureCli:async()=>false,credentials:{...options.credentials,get:async()=>'synthetic-schedule-secret'}});t.after(()=>workflow.close());
+ await workflow.list();advance();await workflow.tick();const runs=await workflow.runs(task.id);assert.equal(runs.length,1);const r=runs[0];assert.equal(r.state,'failed');assert.equal(r.detail,'cli_unavailable');assert.equal(r.scheduledAt,'2030-01-01T00:01:00.000Z');assert.equal(r.nextScheduledAt,'2030-01-02T00:01:00.000Z');assert.equal(r.triggerKey,task.id+':1:2030-01-01T00:01:00.000Z');assert.equal(r.requestSeq,1);
+});

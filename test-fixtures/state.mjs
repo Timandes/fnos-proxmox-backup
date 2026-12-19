@@ -24,7 +24,7 @@ export async function seedRun(stateDir,taskId,overrides){
 export function alterTasks(stateDir,transform){
  const db=new DatabaseSync(join(stateDir,'workflow.sqlite'));
  try{for(const row of db.prepare('SELECT * FROM tasks').all()){
-  const next=transform(row);db.prepare('UPDATE tasks SET schedule=?,manual_at=?,manual_for=? WHERE id=?').run(next.schedule,next.manual_at,next.manual_for,row.id);
+  const next=transform(row);db.prepare('UPDATE tasks SET schedule=?,execution_uid=?,config=? WHERE id=?').run(next.schedule,next.execution_uid,next.config,row.id);
  }}finally{db.close();}
 }
 export function appRows(stateDir){

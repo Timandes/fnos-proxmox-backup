@@ -11,7 +11,7 @@ async function fixture(t){
   const dir=await mkdtemp(join(tmpdir(),'pb-sqlite-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const {createStateStore}=await import('./proxmox-backup-store.mjs');
-  const store=createStateStore({stateDir:join(dir,'state')});await store.init();
+  let now=Date.now();const store=createStateStore({stateDir:join(dir,'state'),clock:()=>now++});await store.init();
   t.after(()=>store.close());
   return {dir,store,createStateStore};
 }
@@ -98,7 +98,7 @@ test('database replacement, disappearance and exposed rollback journals fail clo
 
 test('unsupported SQLite schema is rejected without resetting data',async t=>{
   const {store,dir,createStateStore}=await fixture(t),file=join(dir,'state/workflow.sqlite');await store.close();
-  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(file);db.exec('PRAGMA user_version=2');db.close();
+  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(file);db.exec('PRAGMA user_version=99');db.close();
   const before=await readFile(file);
   await assert.rejects(createStateStore({stateDir:join(dir,'state')}).init(),{code:'storage_unavailable'});
   assert.deepEqual(await readFile(file),before);
@@ -131,4 +131,44 @@ test('public list and stale metadata queries do not select stored plaintext secr
  DatabaseSync.prototype.prepare=function(sql){queries.push(sql);return prepare.call(this,sql);};
  try{await store.listTasks();await store.listTargets();}finally{DatabaseSync.prototype.prepare=prepare;}
  for(const q of queries.filter(q=>/FROM targets/i.test(q))){assert(!/SELECT\s+\*/i.test(q));assert(!/[, ]secret[, ]/i.test(q.replace(/secret IS NOT NULL/g,'')));}
+});
+
+test('typed tasks persist canonical config and trusted creator without accepting identity from body',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret});
+ const backup=await store.createTask({name:'Typed',type:'backup',targetId:a.id,config:{shareId:'fixture',source:'docs'},execution:{timeoutSeconds:60,overlapPolicy:'replace'}},{creatorUid:0});
+ assert.equal(backup.type,'backup');assert.equal(backup.executionUid,0);assert.equal(backup.config.backupId,'gui-'+backup.id);
+ const updated=await store.updateTask(backup.id,{name:'Renamed',targetId:a.id,config:{shareId:'fixture',source:'docs'},expectedRevision:backup.expectedRevision});assert.deepEqual(updated.execution,{timeoutSeconds:60,overlapPolicy:'replace'});assert.equal(updated.config.backupId,backup.config.backupId);
+ await assert.rejects(store.createTask({name:'Bad',type:'backup',targetId:a.id,config:{shareId:'fixture',source:''},executionUid:1000}),{code:'invalid_task'});
+ const restore=await store.createTask({name:'Restore',type:'restore',targetId:a.id,config:{snapshot:'host/gui-'+backup.id+'/2030-01-01T00:00:00Z',archive:'data.pxar',destinationShareId:'fixture',destination:'restore'}});assert.equal(restore.schedule,null);assert.equal(restore.executionUid,null);
+ await assert.rejects(store.upsertRun(run(backup.id,null,{kind:'restore'})),{code:'invalid_run'});
+ await store.close();const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);const cols=db.prepare('PRAGMA table_info(tasks)').all().map(x=>x.name);assert(!cols.includes('source'));assert(!cols.includes('manual_at'));db.close();
+ const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());assert.equal((await reopened.listTasks()).find(x=>x.id===backup.id).executionUid,0);
+});
+
+test('bridge updates preserve original acceptance sequence and deadline and reject forged legacy',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id)),key=(await store.resolveTask(task.id)).configurationKey;
+ const input=run(task.id,key,{state:'running',finishedAt:undefined});const first=await store.upsertRun(input),last=await store.upsertRun({...input,state:'succeeded',finishedAt:'2030-01-01T00:00:01.000Z'});
+ assert.equal(last.requestSeq,first.requestSeq);assert.equal(last.requestedAt,first.requestedAt);assert.equal(last.deadlineAt,first.deadlineAt);
+ await assert.rejects(store.upsertRun({...last,recordOrigin:'legacy'}),{code:'invalid_run'});
+});
+
+test('canonical schedule enables without a manual success and rejects invalid stored metadata',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask({type:'backup',name:'Typed',targetId:a.id,config:{shareId:'fixture',source:''}});
+ const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};const saved=await store.saveSchedule(task.id,schedule);assert.equal(saved.schedule.enabled,true);assert.equal(saved.executionUid,null);
+ await store.close();const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));db.prepare('UPDATE tasks SET schedule=?').run('{"enabled":true,"mode":"cron","timeZone":"invalid","expression":"0 2 * * *"}');db.close();
+ const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());await assert.rejects(reopened.init(),{code:'storage_unavailable'});
+});
+
+test('native queued and running requests recover once on reopen without identity inference',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));
+ const base={taskId:task.id,kind:'backup',trigger:'manual',requestSeq:10,recordOrigin:'native',requestedAt:'2030-01-01T00:00:00.000Z',deadlineAt:'2030-01-01T00:30:00.000Z',executionUid:null,triggeredByUid:null};
+ const queued=await store.upsertRun({...base,id:randomUUID(),state:'queued',startedAt:null});const running=await store.upsertRun({...base,id:randomUUID(),requestSeq:11,state:'running',startedAt:'2030-01-01T00:00:00.000Z'});await store.close();
+ const reopened=createStateStore({stateDir:join(dir,'state'),clock:()=>Date.parse('2030-01-01T01:00:00Z')});await reopened.init();const runs=await reopened.listRuns(task.id);assert.equal(runs.find(x=>x.id===queued.id).state,'cancelled');assert.equal(runs.find(x=>x.id===running.id).state,'interrupted');assert.equal(runs.find(x=>x.id===queued.id).startedAt,null);assert.equal(runs[0].executionUid,null);await reopened.close();
+ const again=createStateStore({stateDir:join(dir,'state')});t.after(()=>again.close());assert.deepEqual(await again.listRuns(task.id),runs);
+});
+
+test('corrupt canonical config cannot expose hidden credentials through read projections',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));await store.close();
+ const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));db.prepare('UPDATE tasks SET config=? WHERE id=?').run(JSON.stringify({...task.config,secret:'synthetic-hidden-secret'}),task.id);db.close();
+ const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());await assert.rejects(reopened.init(),{code:'storage_unavailable'});
 });

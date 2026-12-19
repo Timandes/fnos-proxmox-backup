@@ -48,13 +48,21 @@ test('daily schedules default off and production refuses unsafe credential setup
   assert.deepEqual((await f.workflow.list())[0].schedule,{enabled:false});
 });
 
-test('stored schedule metadata cannot coerce nonbooleans or bypass the manual-success binding',async(t)=>{
+test('stored v2 metadata rejects nonboolean schedules, legacy extras, invalid identity and corrupt config',async(t)=>{
   const f=await fixture(t);
   await createTask(f.workflow,{name:'Stored data validation',shareId:'share-test',source:'',connection});
-  for(const schedule of [{enabled:'false',time:'02:00',timeZone:'UTC',ownerUid:1000,nextRunAt:'2030-01-01T02:00:00.000Z'},{enabled:false,secret:'not allowed'},{enabled:true,time:'02:00',timeZone:'UTC',ownerUid:1000,nextRunAt:2030},{enabled:true,time:'02:00',timeZone:'UTC',ownerUid:1000,nextRunAt:'2030-01-01T02:00:00.000Z'}]){
-    alterTasks(f.stateDir,row=>({...row,schedule:JSON.stringify(schedule)}));
+  const original=appRows(f.stateDir)[0][0];
+  const {DatabaseSync}=await import('node:sqlite');
+  for(const patch of [
+    {schedule:JSON.stringify({enabled:'false',mode:'simple',timeZone:'UTC',simple:{frequency:'daily',time:'02:00'}})},
+    {schedule:JSON.stringify({enabled:false,secret:'not allowed'})},
+    {schedule:JSON.stringify({enabled:true,mode:'simple',timeZone:'UTC',simple:{frequency:'daily',time:'02:00'},ownerUid:1000,nextRunAt:2030})},
+    {execution_uid:-1},
+    {config:JSON.stringify({...JSON.parse(original.config),source:'../escape'})}
+  ]){
+    const db=new DatabaseSync(join(f.stateDir,'workflow.sqlite'));try{db.exec('PRAGMA ignore_check_constraints=ON');db.prepare('UPDATE tasks SET schedule=?,execution_uid=?,config=?').run(original.schedule,original.execution_uid,original.config);for(const [key,value] of Object.entries(patch))db.prepare('UPDATE tasks SET '+key+'=?').run(value);}finally{db.close();}
     const reopened=createWorkflow({stateDir:f.stateDir,cliPath:f.cliPath,shares:f.shares});
-    await assert.rejects(reopened.list(),{code:'storage_unavailable'});
+    await assert.rejects(reopened.list(),{code:'storage_unavailable'});await reopened.close();
   }
 });
 
