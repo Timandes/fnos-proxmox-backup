@@ -15,7 +15,7 @@ const FILE_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOL
 const failures = new Map([
   ['invalid_path', 400], ['unsafe_path', 400], ['authorization_required', 403],
   ['filesystem_denied', 403], ['target_exists', 409], ['insufficient_space', 507],
-  ['platform_unsupported', 503], ['cross_filesystem', 409], ['operation_interrupted', 409], ['publication_uncertain', 409],
+  ['platform_unsupported', 503], ['cross_filesystem', 409], ['operation_interrupted', 409], ['cli_timeout', 504], ['publication_uncertain', 409],
 ]);
 
 function failure(code) {
@@ -53,8 +53,8 @@ async function authorizeHandle(handle, access, authorize) {
   try {
     await authorize(canonical, access);
   } catch (error) {
-    if (error?.code === 'operation_interrupted' && error.message === 'operation_interrupted') {
-      throw failure('operation_interrupted');
+    if (['operation_interrupted','cli_timeout'].includes(error?.code) && error.message === error.code) {
+      throw failure(error.code);
     }
     throw failure('authorization_required');
   }
@@ -84,13 +84,14 @@ async function openAbsoluteDirectory(value) {
   }
 }
 
-async function walkDirectory(root, relative) {
+async function walkDirectory(root, relative, identities) {
   let current = await fs.open(anchored(root), PATH_FLAGS & ~constants.O_NOFOLLOW);
   try {
     for (const part of relative ? relative.split('/') : []) {
       const next = await openDirectoryAt(current, part);
       await current.close();
       current = next;
+      if(identities)identities.push(identityOf(await current.stat()));
     }
     return current;
   } catch (error) {
@@ -291,9 +292,49 @@ async function publisherSession(publishPath, privateParent, parent, payload, tar
   }
 }
 
+const identityOf = stat => ({dev:String(stat.dev),ino:String(stat.ino)});
+const sameIdentity = (stat, expected) => expected && String(stat.dev)===expected.dev && String(stat.ino)===expected.ino;
+async function savePublication(workRoot, record) {
+  const temporary=path.join(workRoot,'publication.next');
+  const file=await fs.open(temporary,'w',0o600);
+  try{await file.writeFile(JSON.stringify(record));await file.sync();}finally{await file.close();}
+  await fs.rename(temporary,path.join(workRoot,'publication.json'));
+  const directory=await fs.open(workRoot,DIRECTORY_FLAGS);try{await directory.sync();}finally{await directory.close();}
+}
+
+/** Only a Run-derived name inside a re-authorized, inode-verified workspace. */
+export async function cleanupPublication(workRoot,runId,shares) {
+  let record;
+  try{record=JSON.parse(await fs.readFile(path.join(workRoot,'publication.json'),'utf8'));}
+  catch(error){return error.code==='ENOENT';}
+  const handles=[];
+  try {
+    if(!/^[A-Za-z0-9_-]{1,128}$/.test(runId)||record.runId!==runId||!Number.isSafeInteger(record.executionUid)||record.executionUid<0)return false;
+    assertRelative(record.parent,{allowEmpty:true});
+    const grant=await shares.resolve(record.executionUid,record.shareId,'write');
+    const root=await openAbsoluteDirectory(grant.path);handles.push(root);
+    if(!sameIdentity(await root.stat(),record.root))return false;
+    const ancestors=[];const parent=await walkDirectory(root,record.parent,ancestors);handles.push(parent);
+    if(JSON.stringify(ancestors)!==JSON.stringify(record.ancestors))return false;
+    if(!sameIdentity(await parent.stat(),record.parentIdentity))return false;
+    await shares.authorize(record.executionUid,await fs.realpath(anchored(parent,'')),'write');
+    const workspace=await openDirectoryAt(parent,'.proxmox-backup-restore',DIRECTORY_FLAGS);handles.push(workspace);
+    const ws=await workspace.stat();if(!sameIdentity(ws,record.workspace)||ws.uid!==process.geteuid()||(ws.mode&0o7777)!==0o700)return false;
+    const name='.pb-publish-'+runId;
+    const stat=await fs.lstat(anchored(workspace,name)).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+    if(!stat)return true;
+    if(!stat.isDirectory()||stat.uid!==process.geteuid()||(stat.mode&0o7777)!==0o700)return false;
+    if(record.payload){if(!sameIdentity(stat,record.payload))return false;await fs.rm(anchored(workspace,name),{recursive:true,force:true});}
+    else await fs.rmdir(anchored(workspace,name));
+    return true;
+  }catch{return false;}
+  finally{for(const handle of handles.reverse())await handle.close();}
+}
+
 export async function publishRestore(rootPath, relative, restoredPath, authorize, {
   publishPath = fileURLToPath(new URL('./bin/pb-publish', import.meta.url)),
   signal,
+  publication,
 } = {}) {
   let root;
   let parent;
@@ -325,7 +366,8 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
     privateParent = await openAbsoluteDirectory(path.dirname(restoredPath));
     const privateStat = await privateParent.stat();
     if ((privateStat.mode & 0o077) !== 0 || privateStat.uid !== process.geteuid()) throw failure('unsafe_path');
-    cleanName = `.pb-publish-${randomUUID()}`;
+    cleanName = `.pb-publish-${publication?.runId??randomUUID()}`;
+    if(publication&&!/^[A-Za-z0-9_-]{1,128}$/.test(publication.runId))throw failure('unsafe_path');
     publicationParent = privateParent;
     if (privateStat.dev !== (await parent.stat()).dev) {
       session = await publisherSession(publishPath, privateParent, parent, cleanName, name);
@@ -333,7 +375,15 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
     }
     // New payloads are created only inside a pinned private parent. Shared
     // workspace names and competing final destinations are never chmodded.
+    let journal;
+    if(session&&publication){
+      const ancestors=[],verified=await walkDirectory(root,parts.join('/'),ancestors);
+      try{if(!sameIdentity(await verified.stat(),identityOf(await parent.stat())))throw failure('unsafe_path');}finally{await verified.close();}
+      journal={ancestors,runId:publication.runId,shareId:publication.shareId,executionUid:publication.executionUid,parent:parts.join('/'),root:identityOf(await root.stat()),parentIdentity:identityOf(await parent.stat()),workspace:identityOf(await publicationParent.stat())};
+      await savePublication(publication.workRoot,journal);
+    }
     destination = await createDirectory(publicationParent, cleanName);
+    if(journal)await savePublication(publication.workRoot,{...journal,payload:identityOf(await destination.stat())});
     const count = { files: 0, bytes: 0, entries: 0 };
     await copyDirectory(source, destination, authorize, count, signal);
     if(signal?.aborted)throw failure('operation_interrupted');
@@ -349,7 +399,7 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
       // Reap the helper before cleanup: an unacknowledged rename must never
       // race recursive cleanup of the payload that might already be published.
       if (session) await session.stop();
-      if (publicationParent && cleanName && !published) {
+      if (publicationParent && destination && cleanName && !published) {
         // Cleanup is confined to private staging and must not mask the original
         // sanitized failure. The caller also owns this staging lifecycle.
         await fs.rm(anchored(publicationParent, cleanName), { recursive: true, force: true }).catch(() => {});

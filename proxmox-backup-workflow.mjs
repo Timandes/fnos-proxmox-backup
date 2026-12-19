@@ -1,74 +1,21 @@
-import {spawnCli} from './proxmox-backup-process.mjs';
+import {executeOperation} from './proxmox-backup-operations.mjs';
+import {runCli as executeCli} from './proxmox-backup-cli.mjs';
 import {randomUUID} from 'node:crypto';
-import {chmod,mkdir,mkdtemp,realpath,rm,lstat,opendir} from 'node:fs/promises';
-import {ensureSpace} from './proxmox-backup-space.mjs';
-import {isAbsolute,join,relative} from 'node:path';
+import {chmod,mkdir,realpath,lstat} from 'node:fs/promises';
+import {isAbsolute,join} from 'node:path';
 import {parseConnection,testConnection} from './proxmox-backup-connection.mjs';
-import {assertRelative,stageSource,publishRestore} from './proxmox-backup-files.mjs';
-import {classifyCliError,RUN_DETAILS,safeDetail} from './proxmox-backup-errors.mjs';
+import {assertRelative} from './proxmox-backup-files.mjs';
+import {safeDetail} from './proxmox-backup-errors.mjs';
 import {parseSchedule,nextOccurrence,dueDecision} from './proxmox-backup-schedule.mjs';
 import {createCredentialVault} from './proxmox-backup-credentials.mjs';
 import {createStateStore} from './proxmox-backup-store.mjs';
 import {fail,validateTask,executionKey} from './proxmox-backup-model.mjs';
-const safeErrors=RUN_DETAILS;
 const inputKeys=(body,keys)=>body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(key=>keys.includes(key));
 const requireRevision=(task,body)=>{if(body?.expectedRevision!==undefined&&body.expectedRevision!==task.expectedRevision)fail('task_changed',409);};
-const inside=(root,path)=>{const p=relative(root,path);return p===''||!p.startsWith('..')&&!isAbsolute(p);};
 const calendarOf=s=>({enabled:s.enabled,time:s.time,timeZone:s.timeZone});
 const binding=(task,ownerUid)=>({taskId:task.id,ownerUid,shareId:task.shareId,source:task.source,backupId:task.backupId,connection:task.connection});
-async function privateDirectory(parent){
-  const path=await mkdtemp(join(parent,'pb-work-'));
-  try {await chmod(path,0o700);return await realpath(path);}
-  catch(error){await rm(path,{recursive:true,force:true});throw error;}
-}
-
-async function checkRestoredTree(path){
-  async function visit(path){
-    const stat=await lstat(path);
-    if(stat.isSymbolicLink()||!stat.isDirectory()&&(!stat.isFile()||stat.nlink!==1))fail('unsafe_path');
-    if(stat.isDirectory())for await(const entry of await opendir(path))await visit(join(path,entry.name));
-  }
-  try{await visit(path);}catch(error){if(error.code!=='ENOENT')throw error;}
-}
-
-async function runCli(cliPath,args,settings,signal,timeout,json=false,monitorPath,cwd,tempDir){
-  const home=await privateDirectory(tempDir);
-  try {
-    const config=join(home,'config'),cache=join(home,'cache');
-    for(const path of [config,cache]){await mkdir(path,{mode:0o700});await chmod(path,0o700);}
-    if(signal?.aborted)fail('operation_interrupted',409);
-    const env={LC_ALL:'C',HOME:home,XDG_CONFIG_HOME:config,XDG_CACHE_HOME:cache,PBS_PASSWORD_FD:'3'};
-    if(settings.fingerprint)env.PBS_FINGERPRINT=settings.fingerprint.toLowerCase();
-    return await new Promise((resolve,reject)=>{
-      const child=spawnCli(cliPath,args,{shell:false,env,cwd,stdio:['ignore','pipe','pipe','pipe']});
-      const chunks=[];let bytes=0,code;
-      const stop=reason=>{code??=reason;child.kill('SIGKILL');};
-      const abort=()=>stop('operation_interrupted');
-      signal?.addEventListener('abort',abort,{once:true});
-      const deadline=setTimeout(()=>stop('cli_timeout'),timeout);
-      let checking;
-      const monitor=monitorPath&&setInterval(()=>{
-        if(!checking)checking=ensureSpace(cwd).catch(error=>stop(safeErrors.has(error.code)?error.code:'cli_failed')).finally(()=>{checking=undefined;});
-      },25);
-      child.once('error',()=>{code??='cli_failed';});
-      child.stdout.on('data',data=>{bytes+=data.length;if(bytes>4*1024*1024)stop('size_limit');else if(json)chunks.push(data);});
-      // Drain bounded diagnostics without retaining or returning arbitrary subprocess text.
-      let errBytes=0,diagnostic='';child.stderr.on('data',data=>{errBytes+=data.length;if(diagnostic.length<16384)diagnostic+=data.toString().slice(0,16384-diagnostic.length);if(errBytes>1024*1024)stop('cli_failed');});
-      child.stdio[3].on('error',()=>{});child.stdio[3].end(settings.secret+'\n');
-      child.once('close',async exit=>{
-        clearTimeout(deadline);clearInterval(monitor);signal?.removeEventListener('abort',abort);
-        await checking;
-        if(!code&&exit===0&&monitorPath)try{await ensureSpace(cwd);await checkRestoredTree(monitorPath);}catch(error){code=safeErrors.has(error.code)?error.code:'cli_failed';}
-        if(!code&&exit!==0)code=classifyCliError(diagnostic);
-        diagnostic='';
-        if(code||exit!==0)return reject(Object.assign(new Error(code??'cli_failed'),{code:code??'cli_failed',status:code==='cli_timeout'?504:code==='insufficient_space'?507:code==='size_limit'?413:code==='unsafe_path'?400:code==='operation_interrupted'?409:502}));
-        if(!json)return resolve();
-        try{const value=JSON.parse(Buffer.concat(chunks));if(!Array.isArray(value))throw Error();resolve(value);}
-        catch{reject(Object.assign(new Error('cli_failed'),{code:'cli_failed',status:502}));}
-      });
-    });
-  }finally{await rm(home,{recursive:true,force:true});}
-}
+// Transitional caller until the unified executor replaces this workflow.
+const runCli=(cliPath,args,settings,signal,timeout,json=false,monitorPath,cwd,tempDir)=>executeCli(cliPath,args,settings,{credential:settings.secret,signal,remainingMs:()=>timeout,json,monitorPath,cwd,tempDir});
 
 
 export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async()=>false,timeout=600000,clock=Date.now,credentials,authorizeScheduled}={}){
@@ -78,7 +25,6 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
  let tempRoot=tempDir??(stateDir&&join(stateDir,'tmp'));
  const stamp=()=>new Date(clock()).toISOString();
  const boundedSignal=signal=>AbortSignal.any([lifetime.signal,...(signal?[signal]:[]),AbortSignal.timeout(timeout)]);
- const authorized=(uid,signal)=>(path,access)=>{if(signal.aborted)fail('operation_interrupted',409);return shares.authorize(uid,path,access);};
  const find=async id=>{const task=(await store.listTasks()).find(t=>t.id===id);if(!task)fail('task_not_found',404);return task;};
  const targetFor=async task=>{const target=(await store.listTargets()).find(a=>a.id===task.targetId);if(!target)fail('target_not_found',404);return target;};
  const virtual=(task,target)=>({...task,connection:Object.fromEntries(['host','port','datastore','namespace','authMethod','tokenId','username','fingerprint'].filter(k=>target[k]!==undefined).map(k=>[k,target[k]]))});
@@ -207,16 +153,10 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
       if(!inputKeys(body,['expectedRevision']))fail('invalid_task');
       signal=boundedSignal(signal);
       return perform(uid,id,'backup',body,signal,async(task,credential)=>{
-        const grant=await shares.resolve(uid,task.shareId,'read');
-        const stage=await privateDirectory(tempRoot);
-        try{
-          const source=await stageSource(grant.path,task.source,stage,authorized(uid,signal),{signal});
-          const time=Math.floor(clock()/1000);
-          await runCli(cliPath,['backup','data.pxar:'+source.sourcePath,...argumentsFor(task),'--backup-type','host','--backup-id',task.backupId,'--backup-time',String(time),'--crypt-mode','none'],credential,signal,timeout,false,undefined,undefined,tempRoot);
-          const snapshot='host/'+task.backupId+'/'+new Date(time*1000).toISOString().replace('.000Z','Z');
-          if(!(await snapshotsFor(task,credential,signal)).some(row=>row.snapshot===snapshot))fail('cli_failed',502);
-          return {snapshot,archive:'data.pxar'};
-        }finally{await rm(stage,{recursive:true,force:true});}
+        const deadline=performance.now()+timeout;
+        const outcome=await executeOperation({taskId:task.id,taskType:'backup',executionUid:task.executionUid??uid,config:{shareId:task.shareId,source:task.source,backupId:task.backupId},targetConnection:task.connection,credential:credential.secret,runtime:{cliPath,workRoot:tempRoot}},{shares,signal,remainingMs:()=>deadline-performance.now()});
+        if(outcome.state!=='succeeded')fail(outcome.detail,502);
+        return outcome.result;
       },trigger,locked,scheduledSecret,occurrence);
     },
     async snapshots(uid,id,body,signal){
@@ -235,27 +175,10 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
       if(typeof body.destination!=='string'||body.destination.length>1024)fail('invalid_path');
       assertRelative(body.destination);
       return perform(uid,id,'restore',body,signal,async(task,credential)=>{
-        if(typeof body.snapshot!=='string'||!body.snapshot.startsWith('host/'+task.backupId+'/'))fail('snapshot_not_allowed');
-        if(body.archive!=='data.pxar')fail('archive_not_allowed');
-        const snapshots=await snapshotsFor(task,credential,signal);
-        const match=snapshots.find(row=>row.snapshot===body.snapshot);
-        if(!match)fail('snapshot_not_allowed');
-        if(!match.archives.includes(body.archive))fail('archive_not_allowed');
-        const grant=await shares.resolve(uid,body.shareId,'write');
-        const stage=await privateDirectory(stateDir);
-        try{
-          await ensureSpace(stage);
-          const payload=join(stage,'payload');
-          // The real CLI opens every supplied target ancestor for reading.
-          // Start in our private stage so protected fnOS ancestors only need
-          // kernel traversal permission; never widen their permissions.
-          await runCli(cliPath,['restore',body.snapshot,'data.pxar','payload',...argumentsFor(task),'--crypt-mode','none','--ignore-ownership','true'],credential,signal,timeout,false,payload,stage,tempRoot);
-          await publishRestore(grant.path,body.destination,payload,(path,access)=>{
-            if(signal.aborted)fail('operation_interrupted',409);
-            return access==='read'&&inside(stage,path)?Promise.resolve():shares.authorize(uid,path,access);
-          },{signal});
-          return {snapshot:body.snapshot,archive:body.archive,shareId:body.shareId,destination:body.destination};
-        }finally{await rm(stage,{recursive:true,force:true});}
+        const deadline=performance.now()+timeout;
+        const outcome=await executeOperation({taskId:task.id,taskType:'restore',executionUid:task.executionUid??uid,config:{snapshot:body.snapshot,archive:body.archive,destinationShareId:body.shareId,destination:body.destination},targetConnection:task.connection,credential:credential.secret,runtime:{cliPath,workRoot:tempRoot}},{shares,signal,remainingMs:()=>deadline-performance.now()});
+        if(outcome.state!=='succeeded')fail(outcome.detail,502);
+        return outcome.result;
       });
     },
  };return api;

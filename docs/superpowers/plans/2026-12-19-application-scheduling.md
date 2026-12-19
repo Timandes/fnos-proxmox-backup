@@ -72,7 +72,7 @@ Run = {id,taskId,kind,trigger,state,requestSeq,triggerKey,triggeredByUid,executi
        configurationKey,previousRunId,recordOrigin,detail,...非秘密结果}
 Admission = {run,duplicate:boolean,stopRunIds:string[]}
 LaunchPlan = {runId,taskId,taskType,config,executionUid,configurationKey,targetConnection,
-              credential,remainingMs} // 私有内存/管道；严禁直接序列化到Run、日志或调度IPC
+              credential,remainingMs,runtime?:{cliPath,shareProvider:{socketPath,token},workRoot}} // 私有内存/管道；严禁直接序列化到Run、日志或调度IPC
 RunOutcome = {state:'succeeded'|'failed',detail?:string,result?:object}
 ```
 
@@ -176,9 +176,9 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 ## Task 6：把实际备份/恢复操作搬入独立 worker
 
-**Files:** Create `proxmox-backup-cli.mjs`, `proxmox-backup-operations.mjs`, `proxmox-backup-run-worker.mjs`, `proxmox-backup-operations.test.mjs`; Modify `proxmox-backup-workflow.mjs`, `proxmox-backup-files.mjs`, `test-fixtures/workflow.mjs`, `proxmox-backup-workflow.test.mjs`, `proxmox-backup-files.test.mjs`。
+**Files:** Create `proxmox-backup-cli.mjs`, `proxmox-backup-operations.mjs`, `proxmox-backup-run-worker.mjs`, `proxmox-backup-operations.test.mjs`; Modify `proxmox-backup-workflow.mjs`, `proxmox-backup-files.mjs`, `test-fixtures/workflow.mjs`, `proxmox-backup-workflow.test.mjs`, `proxmox-backup-files.test.mjs`，以及 `proxmox-backup-run-process.mjs` / `.test.mjs` 的最小私有 runtime 与本 Run 暂存清理接线。
 
-**Interfaces:** Consumes LaunchPlan 与 Task 5 supervisor 协议；Produces `executeOperation(plan,{shares,signal,remainingMs}):Promise<RunOutcome>`、`runCli(cliPath,args,connection,{credential,signal,remainingMs,json,cwd,monitorPath,tempDir}):Promise<unknown>`。两个接口 options.remainingMs 均为 `()=>number`，从同一个截止读取剩余；LaunchPlan.remainingMs 则是启动时的数值快照。worker 只接收一份私有启动快照，创建当前共享 provider 并逐路径核验 plan.executionUid，不写业务 SQLite；使用既有 `stageSource` / `publishRestore`。
+**Interfaces:** Consumes LaunchPlan 与 Task 5 supervisor 协议；Produces `executeOperation(plan,{shares,signal,remainingMs}):Promise<RunOutcome>`、`runCli(cliPath,args,connection,{credential,signal,remainingMs,json,cwd,monitorPath,tempDir}):Promise<unknown>`。两个接口 options.remainingMs 均为 `()=>number`，从同一个截止读取剩余；LaunchPlan.remainingMs 则是启动时的数值快照。worker 只接收一份私有启动快照，创建当前共享 provider 并逐路径核验 plan.executionUid，不写业务 SQLite；使用既有 `stageSource` / `publishRestore`。 manager 可选可信 `getRuntime(plan)` 在 launch 时提供新鲜 socket/token 与 cliPath；均走既有私有 payload，不继承秘密 env。manager 必须覆盖 runtime.workRoot 为其 stateDir/runs/<runId>.work，0700，只在真实退出或可信旧 boot 后清理；lease 不持久化任意删除路径。Task 7/9 负责传入可信回调，浏览器不能提供该上下文。
 
 - [ ] **Step 1: 写失败测试。** `fixed_task_uid_is_used_for_manual_and_schedule` 对两入口记录 shares.resolve/authorize 的 UID；`worker_keeps_original_target_credentials_after_edit` 挂住合成 CLI 后修改 Target，旧 worker 仍只收到启动时秘密；`restore_uses_snapshot_group_not_restore_task_id` 使用不同 owner ID、真实源备份组，保留新目录拒绝覆盖和跨卷发布行为。
 
@@ -189,8 +189,8 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.ok(cliBudgets[1] < cliBudgets[0]);
   ```
 - [ ] **Step 2: 运行失败测试。** `node scripts/build-native-helper.mjs`；`node --test proxmox-backup-operations.test.mjs proxmox-backup-files.test.mjs`，确认新 worker 操作入口 FAIL。
-- [ ] **Step 3: 提取操作链。** 将原 workflow 的 CLI 私有 HOME/XDG/FD3、备份暂存、快照核对、恢复暂存及原子 publish 移到上述小模块，不重写已经验证的路径/链接/跨卷算法。秘密经 manager→supervisor→worker 私有管道后再进 CLI FD3；结果 IPC 只允许 RUN_DETAILS 与非秘密字段。每个 CLI 只拿当前 remainingMs，不重新获得 30 分钟。清理限定本 Run 私有目录；被硬停止的私有暂存由回收流程清理，不能删除用户共享或远端快照。
-- [ ] **Step 4: 验证通过。** `acl_revoked_during_stage_fails_current_run`、`staging_cli_verification_share_one_budget`、`published_output_is_not_claimed_rolled_back_after_crash`、`raw_cli_diagnostics_never_leave_worker`；保持已有文件/空间/链接/跨文件系统回归。运行 operations/files/workflow/process 相关测试 PASS；Mac 不能冒称完成 Linux 文件闭环。
+- [ ] **Step 3: 提取操作链。** 将原 workflow 的 CLI 私有 HOME/XDG/FD3、备份暂存、快照核对、恢复暂存及原子 publish 移到上述小模块，不重写已经验证的路径/链接/跨卷算法。秘密经 manager→supervisor→worker 私有管道后再进 CLI FD3；结果 IPC 只允许 RUN_DETAILS 与非秘密字段。每个 CLI 只拿当前 remainingMs，不重新获得 30 分钟。清理限定本 Run 私有目录；被硬停止的私有暂存由回收流程清理，不能删除用户共享或远端快照。 跨卷 publish 的私有载荷名可由 runId 派生，使用 workRoot 内 0600 非秘密 publication journal 记录 shareId、相对父路径、固定 UID 及父/workspace/payload 的 dev/ino；先持久化 prepared，再持久化完整载荷身份，才复制。完整身份前仅可删除已验证空目录，禁止递归未知内容。回收须重新授权并沿既有 FD walk 校验各级身份，只清本 Run 私有载荷，不扫描 workspace、不碰最终恢复目录。撤权/身份变化时保留 cleanup pending；进程已确认退出仍为 exited=true，可内部返回 cleanupPending，不能仅因后续清理未完成占用执行锁/定时额度。getRuntime 在恢复时须支持只有 runId 的上下文，不依赖当前 Task/Target 或持久化秘密。
+- [ ] **Step 4: 验证通过。** `acl_revoked_during_stage_fails_current_run`、`staging_cli_verification_share_one_budget`、`published_output_is_not_claimed_rolled_back_after_crash`、`raw_cli_diagnostics_never_leave_worker`；worker 和 CLI 对超过 Node 单次 timer 上限的剩余预算必须在触发时重查并分段重装，剩余为 0 才停止；用可控时钟测试，不把上限截短成产品时长限制。保持已有文件/空间/链接/跨文件系统回归。运行 operations/files/workflow/process 相关测试 PASS；Mac 不能冒称完成 Linux 文件闭环。
 - [ ] **Step 5: 提交。** `git commit -m "refactor: isolate backup and restore operations in workers"`。
 
 ## Task 7：统一执行器、整次预算与仅定时并发

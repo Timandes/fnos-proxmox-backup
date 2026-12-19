@@ -176,3 +176,28 @@ test('historical_boot_recovery_keeps_incomplete_or_untrusted_lease_files',linux,
   assert.equal((await readFile(path,'utf8')),JSON.stringify(lease),variant);
  }finally{await cleanup(s);}}
 });
+
+test('manager_owns_private_run_work_and_cleans_only_after_exit',linux,async()=>{
+ const s=await setup();try{
+  const h=await s.manager.launch({...s.plan,runtime:{workRoot:'/never-delete-this'}});await h.ready;
+  const work=join(s.dir,'runs','run-1.work');assert.equal((await stat(work)).mode&0o777,0o700);await writeFile(join(work,'private'),'synthetic');
+  await h.terminate('test');await h.exited;await assert.rejects(stat(work),{code:'ENOENT'});
+ }finally{await cleanup(s);}
+});
+
+test('cleanup_pending_preserves_proof_but_confirms_os_exit',linux,async()=>{
+ const s=await setup();try{
+  const h=await s.manager.launch(s.plan);await h.ready;
+  await writeFile(join(s.dir,'runs','run-1.work','publication.json'),'{}');
+  await h.terminate('test');await h.exited;assert.equal((await h.result).state,'failed');
+  assert.equal((await stat(join(s.dir,'runs','run-1.reaped'))).isFile(),true);
+  assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true,cleanupPending:true}]);
+ }finally{await cleanup(s);}
+});
+
+test('launch_collision_preserves_unleased_existing_workspace',linux,async()=>{
+ const s=await setup();try{
+  await s.manager.recover();const {mkdir}=await import('node:fs/promises');const work=join(s.dir,'runs','run-1.work');await mkdir(work,{mode:0o700});await writeFile(join(work,'unknown'),'preserve');
+  await assert.rejects(s.manager.launch(s.plan));assert.equal(await readFile(join(work,'unknown'),'utf8'),'preserve');
+ }finally{await cleanup(s);}
+});

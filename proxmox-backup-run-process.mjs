@@ -1,5 +1,7 @@
+import {cleanupPublication} from './proxmox-backup-files.mjs';
+import {createShareProvider} from './proxmox-backup-shares.mjs';
 import {spawn as nodeSpawn} from 'node:child_process';
-import {open,mkdir,chmod,readFile,writeFile,readdir,unlink,lstat} from 'node:fs/promises';
+import {open,mkdir,chmod,readFile,writeFile,readdir,unlink,lstat,rm} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -18,11 +20,20 @@ function groupGone(pgid){try{process.kill(-pgid,0);return false;}catch(error){if
 /** Worker protocol: read the private LaunchPlan JSON to EOF on FD3; send
  * newline-delimited {type:'ready'} and {type:'result',outcome:RunOutcome} on FD4.
  * Neither message releases run ownership: only supervisor reaping does that. */
-export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn=nodeSpawn,clock=()=>Date.now(),monotonicNow=()=>performance.now()}={}){
+export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn=nodeSpawn,clock=()=>Date.now(),monotonicNow=()=>performance.now(),getRuntime=async()=>({})}={}){
  if(!stateDir)throw new Error('stateDir is required');
  const directory=join(stateDir,'runs'),active=new Map();let closing=false,recovery=Promise.resolve();
  async function prepare(){if(process.platform!=='linux')throw new Error('Run supervisor requires Linux');await mkdir(directory,{recursive:true,mode:0o700});await chmod(directory,0o700);}
  const leasePath=id=>join(directory,`${id}.json`);
+ const workPath=id=>join(directory,`${id}.work`);
+ const cleanupWork=async id=>{
+  try{
+  // No journal means only the private app-owned root needs cleaning.
+  let hasJournal=true;try{await lstat(join(workPath(id),'publication.json'));}catch(error){if(error.code==='ENOENT')hasJournal=false;else return false;}
+  if(hasJournal){try{const runtime=await getRuntime({runId:id});const {socketPath,token}=runtime.shareProvider;const shares=createShareProvider({socketPath,getToken:()=>token});if(!await cleanupPublication(workPath(id),id,shares))return false;}catch{return false;}}
+  await rm(workPath(id),{recursive:true,force:true});return true;
+  }catch{return false;}
+ };
  // The private filesystem is the trust boundary, not the numeric PID. A
  // complete lease from a different boot describes processes that cannot live
  // in this boot, even if their PID values now belong to unrelated processes.
@@ -63,11 +74,13 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   const ready=deferred(),result=deferred(),exited=deferred(),born=deferred(),closed=deferred();
   let lease,outcome,stopped=false,proof=false,termination;
   const waitExited=()=>Promise.race([exited.promise,delay(10000,undefined,{ref:false}).then(()=>{throw new Error('Run exit confirmation timed out; lease retained');})]);
-  let child,proofFile,ownsLease=false;
+  let child,proofFile,ownsLease=false,ownsWork=false;
   try{
    // The lease reservation prevents replacing an unrecovered run from a prior manager.
    await writeFile(leasePath(plan.runId),JSON.stringify({runId:plan.runId}),{mode:0o600,flag:'wx'});ownsLease=true;
    proofFile=await open(join(directory,`${plan.runId}.reaped`),'wx',0o600);
+   await mkdir(workPath(plan.runId),{mode:0o700});ownsWork=true;await chmod(workPath(plan.runId),0o700);
+   const runtime={...await getRuntime(plan),workRoot:workPath(plan.runId)};
    child=spawnRunSupervisor(process.execPath,workerPath,{stdio:['ignore','pipe','ignore','pipe','pipe','pipe',proofFile.fd],env:{PATH:'/usr/bin:/bin',LANG:'C'}},spawn);
    for(const fd of [3,4])child.stdio[fd].on('error',()=>{});
    child.once('error',error=>{born.reject(error);closed.resolve();});
@@ -82,7 +95,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
    lease={runId:plan.runId,bootId:(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim(),pid:child.pid,startTime:current.startTime,pgid,workerStartTime:worker.startTime,supervisorPgid:current.pgid};
    await writeFile(leasePath(plan.runId),JSON.stringify(lease),{mode:0o600});
    // Sending secrets only after the identity lease is durable and before release.
-   child.stdio[4].end(JSON.stringify(plan));child.stdio[3].write('A');
+   child.stdio[4].end(JSON.stringify({...plan,runtime}));child.stdio[3].write('A');
    const handle={runId:plan.runId,ready:ready.promise,result:result.promise,exited:exited.promise,
     terminate(reason){
      if(termination)return termination;
@@ -104,7 +117,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
     try{
      if(!proof||(await readFile(join(directory,`${plan.runId}.reaped`),'utf8'))!=='reaped\n')throw new Error('Supervisor exited without descendant reaping confirmation; lease retained');
      await waitAbsent(lease);
-     await unlink(leasePath(plan.runId));await unlink(join(directory,`${plan.runId}.reaped`));active.delete(plan.runId);
+     const cleaned=await cleanupWork(plan.runId);if(cleaned){await unlink(leasePath(plan.runId));await unlink(join(directory,`${plan.runId}.reaped`));}active.delete(plan.runId);
      ready.reject(new Error('Run exited before ready'));
      result.resolve(stopped?{state:'failed',detail:'Run terminated'}:outcome??{state:'failed',detail:'Worker exited without a result'});
      exited.resolve();
@@ -114,7 +127,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   }catch(error){
    if(child){child.stdio[3]?.end();await closed.promise;}
    // Failed registration is safe to release only after native reaping proof.
-   if(ownsLease&&(!child||proof)){await unlink(leasePath(plan.runId)).catch(()=>{});await unlink(join(directory,`${plan.runId}.reaped`)).catch(()=>{});}
+   if(ownsLease&&(!child||proof)&&(!ownsWork||await cleanupWork(plan.runId))){await unlink(leasePath(plan.runId)).catch(()=>{});await unlink(join(directory,`${plan.runId}.reaped`)).catch(()=>{});}
    if(!ownsLease||!child||proof)active.delete(plan.runId);
    reserved.reject(error);throw error;
   }finally{await proofFile?.close();}
@@ -131,13 +144,13 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
     const lease=await trustedLease(runId);
     const bootId=(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
     if(lease.bootId.toLowerCase()!==bootId.toLowerCase()){
-     await unlink(leasePath(runId));
+     if(!await cleanupWork(runId)){results.push({runId,exited:true,cleanupPending:true});continue;}await unlink(leasePath(runId));
      await unlink(join(directory,`${runId}.reaped`)).catch(error=>{if(error.code!=='ENOENT')throw error;});
      results.push({runId,exited:true});continue;
     }
     const reaped=(await readFile(join(directory,`${runId}.reaped`),'utf8').catch(()=>''))==='reaped\n';
     if(lease.runId===runId&&lease.bootId===bootId&&reaped&&!await identity(lease.pid)&&groupGone(lease.pgid)){
-     await unlink(leasePath(runId));await unlink(join(directory,`${runId}.reaped`));results.push({runId,exited:true});continue;
+     if(!await cleanupWork(runId)){results.push({runId,exited:true,cleanupPending:true});continue;}await unlink(leasePath(runId));await unlink(join(directory,`${runId}.reaped`));results.push({runId,exited:true});continue;
     }
     if(lease.runId!==runId||!await authenticated(lease)){
      // An absent supervisor alone cannot prove that escaped descendants exited.
@@ -147,7 +160,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
     await new Promise((resolve,reject)=>{killer.once('error',reject);killer.once('exit',code=>code===0?resolve():reject(new Error('Run identity changed; lease retained')));});
     await waitAbsent(lease);
     if((await readFile(join(directory,`${runId}.reaped`),'utf8'))!=='reaped\n')throw new Error('Missing descendant reaping proof');
-    await unlink(join(directory,`${runId}.reaped`));await unlink(leasePath(runId)).catch(error=>{if(error.code!=='ENOENT')throw error;});success=true;
+    if(!await cleanupWork(runId)){results.push({runId,exited:true,cleanupPending:true});continue;}await unlink(join(directory,`${runId}.reaped`));await unlink(leasePath(runId)).catch(error=>{if(error.code!=='ENOENT')throw error;});success=true;
    }catch{ /* Keep identity failures and failed stops reserved for an operator. */ }
    results.push({runId,exited:success});
   }
