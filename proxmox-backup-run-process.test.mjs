@@ -26,7 +26,7 @@ test('kill_reaps_worker_cli_and_grandchild',linux,async()=>{
  await until(async()=> (await pids(s.plan.config.pidFile)).length===3);
  const ids=await pids(s.plan.config.pidFile);await h.terminate('run_timeout');await h.exited;await assertGone(ids);
  const ticks=await readFile(`${s.plan.config.pidFile}.ticks`,'utf8');await delay(80);assert.equal(await readFile(`${s.plan.config.pidFile}.ticks`,'utf8'),ticks);
- assert.equal((await h.result).state,'failed');assert.deepEqual(await readdir(join(s.dir,'runs')),[]);
+ assert.equal((await h.result).state,'failed');await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
  }finally{await cleanup(s);}
 });
 test('parent_crash_leaves_no_run_process',linux,async()=>{
@@ -138,9 +138,10 @@ test('recover_waits_for_the_active_handle_finalizer_before_cleaning_reaped_lease
   await delay(60);assert.equal(recovered,false,'Recovery must wait for the owning Handle finalizer');
   assert.equal((await stat(path)).isFile(),true);
   releaseClose();releaseClose=undefined;
-  assert.deepEqual(await first,[{runId:'run-1',exited:true}]);assert.deepEqual(await second,[]);
+  const firstResult=await first;assert.equal(firstResult[0].exited,true);
+  const secondResult=await second;assert.ok(secondResult.length===0||secondResult[0].exited===true);
   await handle.exited;assert.equal((await handle.result).state,'succeeded');
-  assert.deepEqual(await readdir(join(s.dir,'runs')),[]);
+  await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
   const next=await s.manager.launch({...s.plan,config:{...s.plan.config,finish:false}});await next.terminate('cleanup');
  }finally{releaseClose?.();await s.manager.close().catch(()=>{});await rm(s.dir,{recursive:true,force:true});}
 });
@@ -154,8 +155,8 @@ test('recover_releases_complete_prior_boot_lease_without_signalling_reused_proce
   const oldBoot=currentBoot==='11111111-1111-4111-8111-111111111111'?'22222222-2222-4222-8222-222222222222':'11111111-1111-4111-8111-111111111111';
   const lease={runId:'run-1',bootId:oldBoot,pid:other.pid,startTime:fields[19],pgid:other.pid,workerStartTime:fields[19],supervisorPgid:Number(fields[2])};
   await writeFile(join(s.dir,'runs','run-1.json'),JSON.stringify(lease),{mode:0o600});
-  assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true}]);
-  assert.equal(gone(other.pid),false);assert.deepEqual(await readdir(join(s.dir,'runs')),[]);
+  assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true,cleanupPending:true}]);
+  assert.equal(gone(other.pid),false);await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
   const h=await s.manager.launch(s.plan);await h.terminate('cleanup');
  }finally{other.kill('SIGKILL');await cleanup(s);}
 });
@@ -181,7 +182,7 @@ test('manager_owns_private_run_work_and_cleans_only_after_exit',linux,async()=>{
  const s=await setup();try{
   const h=await s.manager.launch({...s.plan,runtime:{workRoot:'/never-delete-this'}});await h.ready;
   const work=join(s.dir,'runs','run-1.work');assert.equal((await stat(work)).mode&0o777,0o700);await writeFile(join(work,'private'),'synthetic');
-  await h.terminate('test');await h.exited;await assert.rejects(stat(work),{code:'ENOENT'});
+  await h.terminate('test');await h.exited;await until(async()=>{try{await stat(work);return false;}catch(error){return error.code==='ENOENT';}});
  }finally{await cleanup(s);}
 });
 
@@ -200,4 +201,26 @@ test('launch_collision_preserves_unleased_existing_workspace',linux,async()=>{
   await s.manager.recover();const {mkdir}=await import('node:fs/promises');const work=join(s.dir,'runs','run-1.work');await mkdir(work,{mode:0o700});await writeFile(join(work,'unknown'),'preserve');
   await assert.rejects(s.manager.launch(s.plan));assert.equal(await readFile(join(work,'unknown'),'utf8'),'preserve');
  }finally{await cleanup(s);}
+});
+
+test('blocked_housekeeping_never_holds_exit_or_other_runs',linux,async()=>{
+ const {createRunProcessManager}=await import('./proxmox-backup-run-process.mjs');
+ const s=await setup();let release,entered,cleanupCalls=0;
+ const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ s.manager=createRunProcessManager({stateDir:s.dir,workerPath:fixture,getRuntime:async plan=>{
+  if(!plan.config){cleanupCalls++;entered();await gate;return {shareProvider:{socketPath:'/no-synthetic-socket',token:'synthetic'}};}return {};
+ }});
+ const promptly=p=>Promise.race([p,delay(600).then(()=>{throw Error('OS exit waited for housekeeping');})]);
+ try{
+  const h=await s.manager.launch(s.plan);await h.ready;
+  const work=join(s.dir,'runs','run-1.work');await writeFile(join(work,'publication.json'),'{}');
+  const stopped=h.terminate('test');await started;
+  await promptly(Promise.all([h.exited,h.result,stopped]));
+  assert.deepEqual(await promptly(s.manager.recover()),[{runId:'run-1',exited:true,cleanupPending:true}]);
+  await promptly(s.manager.recover());await assert.rejects(s.manager.launch(s.plan),/cleanup is pending/);assert.equal(cleanupCalls,1,'Only one housekeeping operation may own a Run');
+  const other=await promptly(s.manager.launch({...s.plan,runId:'run-2',config:{pidFile:join(s.dir,'other-pids')}}));await other.ready;await promptly(other.terminate('test'));
+  await promptly(s.manager.close());
+  await rm(join(work,'publication.json'));release();
+  await until(async()=>!(await readdir(join(s.dir,'runs'))).some(name=>name.startsWith('run-1.')));
+ }finally{release();await cleanup(s);}
 });

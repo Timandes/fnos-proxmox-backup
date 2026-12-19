@@ -176,7 +176,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 ## Task 6：把实际备份/恢复操作搬入独立 worker
 
-**Files:** Create `proxmox-backup-cli.mjs`, `proxmox-backup-operations.mjs`, `proxmox-backup-run-worker.mjs`, `proxmox-backup-operations.test.mjs`; Modify `proxmox-backup-workflow.mjs`, `proxmox-backup-files.mjs`, `test-fixtures/workflow.mjs`, `proxmox-backup-workflow.test.mjs`, `proxmox-backup-files.test.mjs`，以及 `proxmox-backup-run-process.mjs` / `.test.mjs` 的最小私有 runtime 与本 Run 暂存清理接线。
+**Files:** Create `proxmox-backup-cli.mjs`, `proxmox-backup-operations.mjs`, `proxmox-backup-run-worker.mjs`, `proxmox-backup-operations.test.mjs`; Modify `proxmox-backup-workflow.mjs`, `proxmox-backup-files.mjs`，以及 `proxmox-backup-run-process.mjs` / `.test.mjs` 的最小私有 runtime 与本 Run 暂存清理接线。新 worker、publication journal 和跨卷硬停回归集中在 `proxmox-backup-operations.test.mjs`，已有 `proxmox-backup-files.test.mjs` 原样运行；旧 workflow fixture / tests 的 typed owner 与异步入口改造归 Task 9，不为文件清单制造无行为变化的编辑。
 
 **Interfaces:** Consumes LaunchPlan 与 Task 5 supervisor 协议；Produces `executeOperation(plan,{shares,signal,remainingMs}):Promise<RunOutcome>`、`runCli(cliPath,args,connection,{credential,signal,remainingMs,json,cwd,monitorPath,tempDir}):Promise<unknown>`。两个接口 options.remainingMs 均为 `()=>number`，从同一个截止读取剩余；LaunchPlan.remainingMs 则是启动时的数值快照。worker 只接收一份私有启动快照，创建当前共享 provider 并逐路径核验 plan.executionUid，不写业务 SQLite；使用既有 `stageSource` / `publishRestore`。 manager 可选可信 `getRuntime(plan)` 在 launch 时提供新鲜 socket/token 与 cliPath；均走既有私有 payload，不继承秘密 env。manager 必须覆盖 runtime.workRoot 为其 stateDir/runs/<runId>.work，0700，只在真实退出或可信旧 boot 后清理；lease 不持久化任意删除路径。Task 7/9 负责传入可信回调，浏览器不能提供该上下文。
 
@@ -233,7 +233,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 ## Task 9：工作流、异步 API 与服务生命周期接线
 
-**Files:** Modify `proxmox-backup-workflow.mjs`, `proxmox-backup-gateway.mjs`, `proxmox-backup-service.mjs`, `proxmox-backup-lifecycle.mjs`, `proxmox-backup-workflow-gateway.test.mjs`, `proxmox-backup-gateway.test.mjs`, `proxmox-backup-service.test.mjs`, `proxmox-backup-lifecycle.test.mjs`, `proxmox-backup-targets-gateway.test.mjs`。
+**Files:** Modify `proxmox-backup-workflow.mjs`, `proxmox-backup-gateway.mjs`, `proxmox-backup-service.mjs`, `proxmox-backup-lifecycle.mjs`, `test-fixtures/workflow.mjs`, `proxmox-backup-workflow.test.mjs`, `proxmox-backup-workflow-gateway.test.mjs`, `proxmox-backup-gateway.test.mjs`, `proxmox-backup-service.test.mjs`, `proxmox-backup-lifecycle.test.mjs`, `proxmox-backup-targets-gateway.test.mjs`。
 
 **Interfaces:** createWorkflow 保持 create/update/targets/runs 等管理方法，新增 `run(uid,taskId,body):Promise<Run>`、`getRun(taskId,runId):Promise<Run>`、`settings()`、`updateSettings(body)`、`previewSchedule({schedule}):Promise<{occurrences:string[]}>`（接收后端当前时间后的三个 UTC 发生点）。`restore(uid,sourceBackupTaskId,body):Promise<{task,run}>` 是创建真实 restore Task 再 submit 的兼容入口，不在源 Task 下产生新 restore Run。`init/stop/close` 依序编排 store、processes、executor、scheduler；删除 tick 与 credentials/authorizeScheduled 双入口依赖。
 
