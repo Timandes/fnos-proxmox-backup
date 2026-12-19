@@ -139,14 +139,14 @@ test("startup cleanup runtime lookup works when current CLI version is unsupport
   assert(contexts.every((plan) => Object.keys(plan).length === 1 && plan.runId === "previous-boot"));
 });
 
-async function holdFirstVersionWithDescendant(f) {
+async function holdFirstVersionWithDescendant(f,{inheritPipes=false}={}) {
   const original = await readFile(f.cliPath, 'utf8');
   const childCode = `import {appendFileSync} from 'node:fs';setInterval(()=>appendFileSync(${JSON.stringify(join(f.store,'version-ticks'))},'x'),20);`;
   const holding = `
 if(a[0]==='version'&&!existsSync(join(store,'version-once'))){
  writeFileSync(join(store,'version-once'),'1');
  const {spawn}=await import('node:child_process');
- const child=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(childCode)}],{stdio:'ignore'});
+ const child=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(childCode)}],{stdio:${JSON.stringify(inheritPipes?'inherit':'ignore')}});
  writeFileSync(join(store,'version-pids.json'),JSON.stringify([process.pid,child.pid]));
  await new Promise(()=>setInterval(()=>{},1000));
 }
@@ -189,4 +189,26 @@ test('replace reaps old version group before replacement actually starts backup'
   assert.deepEqual(JSON.parse(await readFile(join(f.store,'backup-saw-old.json'),'utf8')),[]);
   assert(ids.every(pidGone));
   assert.equal((await w.getRun(source.id,old.id)).state,'cancelled');
+});
+
+
+test('local version cap reaps inherited-pipe descendants without waiting for the full Run budget',linux,async t=>{
+  const f=await fixture(t),w=f.workflow;
+  const source=await task(f,{execution:{timeoutSeconds:10,overlapPolicy:'skip'}});
+  const started=await holdFirstVersionWithDescendant(f,{inheritPipes:true});
+  const accepted=await w.run(1000,source.id,{}),ids=await started();
+  const end=Date.now()+4000;
+  let run;
+  do{
+    run=await w.getRun(source.id,accepted.id);
+    if(!['queued','running','stopping'].includes(run.state))break;
+    await new Promise(r=>setTimeout(r,10));
+  }while(Date.now()<end);
+  assert.equal(run.state,'failed','Version local cap must finish before the 10-second Run deadline');
+  assert.equal(run.detail,'cli_unavailable');
+  assert(ids.every(pidGone),'Terminal Run must prove inherited-pipe descendants were reaped');
+  const ticks=await readFile(join(f.store,'version-ticks'),'utf8');
+  await new Promise(r=>setTimeout(r,100));
+  assert.equal(await readFile(join(f.store,'version-ticks'),'utf8'),ticks);
+  await assert.rejects(access(join(f.store,'last-argv.json')));
 });

@@ -54,7 +54,16 @@ export function readCliVersion(cliPath,{signal,remainingMs}={}) {
         resolve({state:value==='4.0.11'?'ready':'unsupported',version:value});
       }catch{resolve({state:'failed'});}
     });
-    const stop=state=>{stopped??=state;child.kill('SIGKILL');};
+    const stop=state=>{
+      stopped??=state;
+      child.kill('SIGKILL');
+      // Descendants may inherit the CLI's pipes. Release only our read ends so
+      // execFile can observe direct-child close without waiting for those
+      // writers. The enclosing supervisor still reaps every descendant before
+      // its group exit proof can settle the Run.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
     const abort=()=>stop('failed');
     signal?.addEventListener('abort',abort,{once:true});
     const cancelDeadline=startBudgetTimer(remainingMs,()=>stop('timeout'));
