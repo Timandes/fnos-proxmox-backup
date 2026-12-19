@@ -45,6 +45,8 @@ test('wrong_modes_links_and_sidecars_fail_closed',async t=>{
   if(mode==='hardlink')await fs.link(file,join(f.stateDir,'linked'));
   if(mode==='symlink'){await fs.rename(file,file+'.original');await fs.symlink(file+'.original',file);}
   if(['journal','wal','shm'].includes(mode))await fs.writeFile(file+'-'+mode,'synthetic',{mode:mode==='journal'?0o644:0o600});
+  if(mode==='journal')await fs.chmod(file+'-journal',0o644);
+  if(mode==='journal')assert.equal((await fs.stat(file+'-journal')).mode&0o777,0o644,'fixture must expose the rollback journal before testing the guard');
   await assert.rejects(upgrade(f),{code:'storage_unavailable'});assert.equal(f.database.prepare('PRAGMA user_version').get().user_version,1);
  });
 });

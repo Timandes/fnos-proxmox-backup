@@ -110,13 +110,14 @@ test('directory identity replacement cannot redirect writes',async t=>{
   await assert.rejects(store.createTarget({...metadata,secret}),{code:'storage_unavailable'});
 });
 
-test('private SQLite denies an independent uid', {skip:process.platform!=='linux'?'Independent uid permission probe requires isolated Linux':false},async t=>{
+test('private SQLite denies an independent uid', {skip:process.platform!=='linux'?'Independent uid permission probe requires isolated Linux':process.getuid()!==0?'Independent UID probe requires an isolated root test runner; sudo is not used':false},async t=>{
   const {store,dir}=await fixture(t);await store.createTarget({...metadata,secret});
   await chmod(dir,0o755);
   const {spawnSync}=await import('node:child_process');
   const args=['-e','require("fs").readFileSync(process.argv[1])',join(dir,'state/workflow.sqlite')];
-  const probe=process.getuid()===0?spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'}):spawnSync('sudo',['-n','-u','nobody',process.execPath,...args],{encoding:'utf8'});
-  assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
+  const probe=spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'});
+  if(probe.error&&['EPERM','EACCES'].includes(probe.error.code))return t.skip('Independent UID child cannot be launched in this test runner: '+probe.error.code);
+  assert.ifError(probe.error);assert.equal(probe.signal,null);assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
 });
 
 test('returning to a previous source does not revive a historical successful configuration',async t=>{
