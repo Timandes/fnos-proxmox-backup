@@ -6,6 +6,8 @@
 
 源码基线为 `000ca2d944a4b7984fe6bda5ca8d537dc11c13c0`，加本任务变更；88 个代码/测试/锁文件的排序哈希清单摘要为 `17330333e8de355276a3446180dcd7dba82b4fa0c40a1c5549d4a80982426320`。实施提交为 `435bcbd1c062bebdde15eb9a4e2891f819a6bd1f`，其代码与此清单逐字节核对。逐文件清单、最终原始日志和真实截图归档在本工作树的本机未跟踪目录 `.superpowers/evidence/2026-12-19-application-scheduling/`；该目录被 Git 忽略，不随提交或 clone 分发，clone 后请按下方命令重新生成验收证据。
 
+Fix1 以 `37ca1e8233efed4f84d164a91ee54462b659be91` 为基线，只补浏览器验收脚本与本文。上述 `17330333…` 是首轮 88 文件快照；Fix1 最新 88 个代码/测试文件清单摘要为 `d8d712494a840936ffbfacc3bec95682b05f86a3cb953314824aca8ea52206b9`，其中仅浏览器脚本哈希变化。29 个生产模块与 3 个构建资产逐字节未变，因此复用同一最终 FPK。补充命令、输出、逐文件清单和真实截图在本机未跟踪证据目录的 `fix1/`，同样不随 clone 分发。
+
 测试 FPK 的本机未跟踪路径为 `.superpowers/evidence/2026-12-19-application-scheduling/proxmox-backup-0.1.0-unsigned.fpk`；它只从授权 NAS 私有测试目录复制并在本机校验，没有加入 Git 或发布。最终测试 FPK SHA-256 为 `56f429e8f1d6b0a8bd995b787afc2be8edb9678a92caf56515e29445ba88252a`，内部 app.tgz 为 `88fd81a7947c4eba4da39c51346f3a2f2bb95f675896117c12d86bd5cf6e4750`。29 个生产模块、3 个真实构建资产与受测源码构建逐字节相同；包内不补源码模块、node_modules 或根 package.json。最终客户端资产为 `index-CRa_YLC2.js`。前一候选包 `2564d8db492f16a6399f669e9cbd0a5b8aba3dc3724cf92e558a31aa8d59b2f5` 在真实 HTTP 验收失败，已淘汰；Task11 的包也不能代表当前客户端修复。
 
 复现命令（从源码根执行，文件和进程均由脚本创建）：
@@ -46,3 +48,5 @@ PB_PLAYWRIGHT_MODULE=/absolute/isolated/playwright bash scripts/check-integrated
 验收发现并最小修复了两处客户端协议错误：编辑/执行设置误传不可变 type，现仅新建携带 type；持续 status 读取在途清空 CSRF token 导致普通 HTTP 写入 403，现保留有效 token 到最新成功响应替换，失败完成清空，并忽略过期响应。服务端身份/同源/CSRF 校验没有放宽。
 
 尚未验证真实 PBS 互操作、NAS 安装/升级/卸载、真实用户数据库迁移和独立用户生命周期 API 能力；这些不由合成 CLI 或普通 UID 的结果推断。所有清理只涉及脚本自己的子进程、私有 scratch 与新建跨卷目录，远程测试根及证据留给最终审阅。
+
+Fix1 恢复了已加载工作区收到 status 403 后清空目标/面板并显示授权页、8 类 Task/Target 元数据缺失/非法/不同步时禁止操作且无 POST、`/run` 连接失败后显示结果不确定且不重复提交三个客户端边界。跨标签同 Task 修改验证脏执行草稿保留、提交沿用打开时 expectedRevision，并收到真实 409。普通 HTTP 还实际断言至少一次写入且每次没有 Fetch Metadata、有合法内存 CSRF（每次场景观察 23 次写入）。源码 current HTTPS/HTTP/跨卷和 minimum HTTP 均 PASS；实际 FPK 双 Node DEFAULT 完整链各 PASS，含 57/57、无 SKIP、调度和全部三种浏览器模式。每个实际包完整日志有 35 条已执行边界 marker；既有月末/raw Cron/UID/后台 Run/草稿/授权撤回/恢复摘要与布局键盘场景均继续执行。

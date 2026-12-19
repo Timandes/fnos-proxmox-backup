@@ -188,7 +188,8 @@ if(args[0]==='backup'){
   const messages = [];
   page.on('console',message=>messages.push(message.text()));
   page.on('pageerror',error=>messages.push(String(error)));
-  const operationChecks=[],targetWrites=[];
+  const operationChecks=[],targetWrites=[],apiWrites=[];
+  context.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname.startsWith(base+'api/'))apiWrites.push(request.url());});
   let externalRequests=0;
   await context.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -286,6 +287,68 @@ if(args[0]==='backup'){
   await nav('备份目标');await page.getByRole('button',{name:'删除目标',exact:true}).click();await page.getByText('此目标有关联任务，禁止删除。请先删除任务或修改其目标。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'确认删除',exact:true}).count(),0);
   await closePanel();await editTask(page,{name:'已编辑任务',source:'edited-source'});await finishEdit(page);assert.equal((await app.locals.workflow.list())[0].config.backupId,task.config.backupId);
   await page.setViewportSize({width:320,height:844});await page.getByRole('button',{name:'编辑任务',exact:true}).click();await page.getByRole('dialog',{name:'编辑任务',exact:true}).waitFor();await page.getByLabel('编辑任务名称',{exact:true}).fill('窄屏草稿');assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.keyboard.press('Escape');await page.getByRole('button',{name:'继续编辑',exact:true}).click();await page.keyboard.press('Escape');await page.getByRole('button',{name:'放弃修改',exact:true}).click();await page.setViewportSize({width:1024,height:1000});
+  // Refresh failures must retire a previously usable workspace, not just reject at the server.
+  await nav('备份目标');await page.getByRole('button',{name:'编辑目标',exact:true}).click();
+  const beforeDenied=apiWrites.length;
+  await page.route('**/api/status',route=>route.fulfill({status:403,json:{error:'administrator_required'}}));
+  await page.getByRole('heading',{name:'需要当前飞牛管理员授权',exact:true}).waitFor();
+  assert.equal(await page.locator('.target').count(),0);assert.equal(await page.locator('.panel').count(),0);
+  assert.equal(await page.getByText('关联任务的资料备份库',{exact:true}).count(),0);
+  assert.equal(await page.locator('main form').count(),0);assert.equal(apiWrites.length,beforeDenied);
+  console.log('BROWSER_BOUNDARY status403_clears_existing_workspace PASS; no POST');
+  await page.unroute('**/api/status');await page.reload();await page.getByRole('button',{name:'立即备份',exact:true}).waitFor();
+
+  async function operationsUnavailable(){
+    for(const name of ['立即备份','开始备份','读取快照','开始恢复','再次执行恢复']){
+      for(const button of await page.getByRole('button',{name,exact:true}).all())assert(!await button.isVisible()||await button.isDisabled(),'Unsafe enabled operation: '+name);
+    }
+  }
+  const invalidMetadata=[
+    {name:'task_expectedRevision_missing',path:'tasks',mutate:body=>delete body.tasks[0].expectedRevision},
+    {name:'task_expectedRevision_invalid',path:'tasks',mutate:body=>{body.tasks[0].expectedRevision='invalid';}},
+    {name:'task_expectedRevision_wrong_type',path:'tasks',mutate:body=>{body.tasks[0].expectedRevision=1;}},
+    {name:'target_missing',path:'targets',mutate:body=>{body.targets=[];}},
+    {name:'target_revision_missing',path:'targets',mutate:body=>delete body.targets[0].revision},
+    {name:'target_revision_invalid',path:'targets',mutate:body=>{body.targets[0].revision='invalid';}},
+    {name:'task_target_revision_mismatch',path:'tasks',mutate:body=>{body.tasks[0].targetRevision++;}},
+    {name:'task_missing',path:'tasks',mutate:body=>{body.tasks=[];},empty:true},
+  ];
+  for(const scenario of invalidMetadata){
+    const pattern='**/api/'+scenario.path,before=apiWrites.length;
+    await page.route(pattern,async route=>{const response=await fixtureFetch(route),body=await response.json();scenario.mutate(body);await route.fulfill({response,json:body});});
+    await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();
+    await page.getByRole('heading',{name:scenario.empty?'创建第一个备份任务':'任务加载失败',exact:true}).waitFor();
+    await operationsUnavailable();assert.equal(apiWrites.length,before,'Metadata guard must prevent POST: '+scenario.name);
+    console.log('BROWSER_BOUNDARY '+scenario.name+' PASS; no POST');
+    await page.unroute(pattern);await page.reload();await page.getByRole('button',{name:'立即备份',exact:true}).waitFor();
+  }
+
+  // A failed transport is not a final Run result and must never cause an automatic second submission.
+  const runPath=base+'api/tasks/'+task.id+'/run',beforeUncertain=(await workflow.runs(task.id)).length;
+  let uncertainPosts=0;
+  await page.route('**/api/tasks/'+task.id+'/run',route=>{uncertainPosts++;return route.abort('connectionfailed');});
+  await openOperation('backup');await page.getByRole('button',{name:'开始备份',exact:true}).click();
+  await page.locator('.panel').getByText('未收到有效结果。请刷新任务状态，确认上次操作的结果后再操作。',{exact:true}).waitFor();
+  await page.waitForTimeout(2800);assert.equal(uncertainPosts,1);assert.equal((await workflow.runs(task.id)).length,beforeUncertain);
+  console.log('BROWSER_BOUNDARY transport_uncertain_no_duplicate PASS; '+runPath+' submissions=1');
+  await page.unroute('**/api/tasks/'+task.id+'/run');await closePanel();
+
+  // Same-Task changes preserve the dirty draft and its opening revision, then reject stale save.
+  await nav('备份任务');const opening=(await workflow.list()).find(item=>item.id===task.id);
+  await page.getByRole('tab',{name:'执行设置',exact:true}).click();await page.locator('[name="timeoutSeconds"]').fill('1701');
+  const other=await context.newPage();
+  try{await other.goto(appOrigin+base);await editTask(other,{name:'并发更新任务'});await finishEdit(other);
+    await page.getByText('任务配置已更新；未保存草稿保留，提交时将核验旧版本，请取消后重新打开以载入新配置。',{exact:true}).waitFor();
+    assert.equal(await page.locator('[name="timeoutSeconds"]').inputValue(),'1701');
+    const [stale]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id&&r.request().method()==='POST'),page.getByRole('button',{name:'保存执行设置',exact:true}).click()]);
+    assert.equal(stale.request().postDataJSON().expectedRevision,opening.expectedRevision);assert.equal(stale.status(),409);
+    assert.equal(await page.locator('[name="timeoutSeconds"]').inputValue(),'1701');
+    console.log('BROWSER_BOUNDARY same_task_dirty_opening_revision_save409 PASS');
+  }finally{await other.close();}
+  await page.locator('form[aria-label="执行设置"]').getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();
+  const concurrent=(await workflow.list()).find(item=>item.id===task.id);
+  await workflow.update(1001,task.id,{name:'已编辑任务',targetId:concurrent.targetId,config:{shareId:concurrent.config.shareId,source:concurrent.config.source},expectedRevision:concurrent.expectedRevision});
+  await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByRole('button',{name:'已编辑任务',exact:true}).waitFor();
   if(!configurationOnly){
     assert.equal((await operate('backup')).run.state,'succeeded');
     const snapshots=await operate('snapshots');assert.equal(snapshots.result.snapshots.length,1);
@@ -324,6 +387,7 @@ if(args[0]==='backup'){
   await nav('备份任务');
   for(const width of [320,1024]){await page.setViewportSize({width,height:900});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.PB_SCREENSHOT_DIR)await page.screenshot({path:join(process.env.PB_SCREENSHOT_DIR,'scheduling-'+(httpMode?'http':'https')+(crossFilesystem?'-crossfs':'')+'-'+width+'.png'),fullPage:true});}
   await noLeaks();
+  if(httpMode){assert(httpWriteProofs.length>0,'HTTP guard must observe actual writes');assert(httpWriteProofs.every(proof=>proof.metadata===undefined&&proof.csrf),'HTTP writes require in-memory CSRF without Fetch Metadata');console.log('BROWSER_BOUNDARY ordinary_http_csrf_without_fetch_metadata PASS; writes='+httpWriteProofs.length);}
   console.log('Typed Task/Run browser PASS',httpMode?'HTTP':'HTTPS',crossFilesystem?'cross-filesystem':'same-filesystem');
 
 } catch (error) {
