@@ -324,7 +324,7 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
 
 ## 实施前已核对的技术依据
 
-- 当前 `proxmox-backup-store.mjs` user_version=1；`proxmox-backup-history.mjs` 允许旧 system 来源且按 owner Task ID 校验 snapshot；`proxmox-backup-migration.mjs` 会强制关闭 schedule；gateway 主入口每 10 秒 tick，workflow 有全局 busy，service 会按同账户 CLI 路径扫描。这些都在对应任务中显式替换或兼容。
+- 实施前 `proxmox-backup-store.mjs` user_version=1；`proxmox-backup-history.mjs` 允许旧 system 来源且按 owner Task ID 校验 snapshot；`proxmox-backup-migration.mjs` 会强制关闭 schedule；gateway 主入口每 10 秒 tick，workflow 有全局 busy，service 会按同账户 CLI 路径扫描。这些都在对应任务中显式替换或兼容。
 - [node-cron 4.6.0 包元数据](https://github.com/node-cron/node-cron/blob/v4.6.0/package.json)确认精确版本、Node >=20、ISC，以及仅根导出和打包 dist；本项目最低 Node 22.13 不因此降低。
 - [4.6.0 inline task](https://github.com/node-cron/node-cron/blob/v4.6.0/src/tasks/inline-scheduled-task.ts)核对了 timeMatcher 及公开预览起点的差异；[TimeMatcher](https://github.com/node-cron/node-cron/blob/v4.6.0/src/time/time-matcher.ts)核对任意日期的下一匹配；计划要求对真实 npm 包补契约测试，不把源码检查当成最低运行时已验收。
 - [node-cron 变更记录](https://github.com/node-cron/node-cron/blob/v4.6.0/CHANGELOG.md)与[框架 runner](https://github.com/node-cron/node-cron/blob/v4.6.0/src/scheduler/runner.ts)用于核对月底、迟到容忍与回调边界；应用仍负责持久化去重、预算和真实操作进程退出。
@@ -332,6 +332,6 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
 
 ## 自检与执行交接
 
-本计划已按 writing-plans 自检：完整设计第 1–11 节由 Tasks 1–12 覆盖；所有跨任务接口使用本稿固定命名；Review Focus 五类输入各有对应行为测试；无未归属的实现要求。当前所有复选框均未执行，只有此前设计/demo 的独立验证，不能当作产品功能通过。
+本计划已完成 Tasks 1–12 的实施和各任务独立复审；完整设计第 1–11 节及 Review Focus 五类输入均已有对应实现与行为验证。源码与官方测试 FPK 的隔离验收、准确 PASS/SKIP、校验值和未验真实环境边界见 docs/application-scheduling-acceptance.md。各任务复选框记录已完成工作；最终整分支交叉审阅在任务复审后进行，不能据此声称生产部署或真实 PBS 互通已经验证。
 
-建议选 **Subagent-driven**：数据迁移、进程硬停止和调度/执行接口都可能分别引入难发现的回归，按任务独立实现与审阅比仅在最后审阅更适合本次变更。也可选 **Native**：同一 agent 顺序实现全部任务，最后统一审阅，开销更小。用户确认执行方式后再调用对应实施技能；此处不启动实现、不创建 worktree、不安装依赖。
+本轮已采用 **Subagent-driven** 执行：在仓库内独立 worktree 顺序实施，每任务完成后独立审阅并修复，最后进行整分支审阅。原始方案比较和实施前技术依据保留为历史背景；当前交付为本地实现分支与隔离测试包，未推送、发布或安装真实 NAS 应用。
