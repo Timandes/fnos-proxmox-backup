@@ -102,16 +102,37 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   while(monotonicNow()<end){if(!await identity(lease.pid)&&groupGone(lease.pgid))return;await delay(20);}
   throw new Error('Run exit confirmation timed out; lease retained');
  }
- async function launch(plan){
+ async function launch(plan,{signal,remainingMs}={}){
+  const launchController=new AbortController();
+  signal=signal?AbortSignal.any([signal,launchController.signal]):launchController.signal;
+  const launchStarted=monotonicNow();
+  const left=remainingMs??(()=>Number.isFinite(plan.remainingMs)?plan.remainingMs-(monotonicNow()-launchStarted):Infinity);
+  function checkpoint(){
+   const budget=left();
+   if(signal?.aborted||!(budget>0))throw Object.assign(new Error('Run launch cancelled'),{code:budget>0?'operation_interrupted':'cli_timeout'});
+   return budget;
+  }
+  // Runtime lookup only obtains trusted context. It may outlive cancellation,
+  // but its eventual resolution/rejection can never resume this launch.
+  function runtimeContext(){
+   checkpoint();
+   return new Promise((resolve,reject)=>{
+    const abort=()=>reject(Object.assign(new Error('Run launch cancelled'),{code:left()>0?'operation_interrupted':'cli_timeout'}));
+    signal?.addEventListener('abort',abort,{once:true});
+    Promise.resolve().then(()=>getRuntime(plan)).then(resolve,reject).finally(()=>signal?.removeEventListener('abort',abort));
+   });
+  }
   await recovery;await prepare();if(closing)throw new Error('Run manager is closed');
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(plan.runId))throw new Error('Invalid runId');
   if(active.has(plan.runId))throw new Error('Run is active');
   if(retired.has(plan.runId))throw new Error('Run cleanup is pending');
-  const reserved=deferred();active.set(plan.runId,reserved);
+  const reserved=deferred();reserved.cancel=()=>launchController.abort();active.set(plan.runId,reserved);
   const ready=deferred(),result=deferred(),exited=deferred(),born=deferred(),closed=deferred();
   let lease,outcome,stopped=false,proof=false,termination;
   const waitExited=()=>Promise.race([exited.promise,delay(10000,undefined,{ref:false}).then(()=>{throw new Error('Run exit confirmation timed out; lease retained');})]);
   let child,proofFile,ownsLease=false,ownsWork=false,ownsProof=false;
+  const abortLaunch=()=>{child?.stdio[3]?.end();};
+  signal?.addEventListener('abort',abortLaunch,{once:true});
   try{
    if(!await absent(proofPath(plan.runId))){
     let trusted=false;try{trusted=await trustedOrphanProof(plan.runId);}catch{ /* Preserve malformed or linked proof files. */ }
@@ -122,7 +143,8 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
    await writeFile(leasePath(plan.runId),JSON.stringify({runId:plan.runId}),{mode:0o600,flag:'wx'});ownsLease=true;
    proofFile=await open(proofPath(plan.runId),'wx',0o600);ownsProof=true;
    await mkdir(workPath(plan.runId),{mode:0o700});ownsWork=true;await chmod(workPath(plan.runId),0o700);
-   const runtime={...await getRuntime(plan),workRoot:workPath(plan.runId)};
+   const runtime={...await runtimeContext(),workRoot:workPath(plan.runId)};
+   checkpoint();
    child=spawnRunSupervisor(process.execPath,workerPath,{stdio:['ignore','pipe','ignore','pipe','pipe','pipe',proofFile.fd],env:{PATH:'/usr/bin:/bin',LANG:'C'}},spawn);
    for(const fd of [3,4])child.stdio[fd].on('error',()=>{});
    child.once('error',error=>{born.reject(error);closed.resolve();});
@@ -137,7 +159,10 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
    lease={runId:plan.runId,bootId:(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim(),pid:child.pid,startTime:current.startTime,pgid,workerStartTime:worker.startTime,supervisorPgid:current.pgid};
    await writeFile(leasePath(plan.runId),JSON.stringify(lease),{mode:0o600});
    // Sending secrets only after the identity lease is durable and before release.
-   child.stdio[4].end(JSON.stringify({...plan,runtime}));child.stdio[3].write('A');
+   const freshBudget=checkpoint();
+   child.stdio[4].end(JSON.stringify({...plan,...(Number.isFinite(freshBudget)?{remainingMs:freshBudget}:{}),runtime}));
+   checkpoint();
+   child.stdio[3].write('A');
    const handle={runId:plan.runId,ready:ready.promise,result:result.promise,exited:exited.promise,
     terminate(reason){
      if(termination)return termination;
@@ -182,7 +207,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
     try{if((await readFile(join(directory,`${plan.runId}.reaped`),'utf8'))==='reaped\n'){await waitAbsent(lease);error.exited=true;}}catch{ /* Keep uncertainty private and retain the executor claim. */ }
    }
    reserved.reject(error);throw error;
-  }finally{await proofFile?.close();}
+  }finally{signal?.removeEventListener('abort',abortLaunch);await proofFile?.close();}
  }
  async function recoverOnce(){
   await prepare();const results=[];
@@ -229,6 +254,16 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   return results;
  }
  function recover(){const operation=recovery.then(recoverOnce);recovery=operation.catch(()=>{});return operation;}
- async function close(){closing=true;await Promise.all([...active.values()].map(async entry=>{const handle=entry.promise?await entry.promise:entry;await handle.terminate('manager_close');}));}
+ async function close(){
+  closing=true;
+  const entries=[...active.values()];
+  for(const entry of entries)entry.cancel?.();
+  await Promise.all(entries.map(async entry=>{
+   let handle;
+   try{handle=entry.promise?await entry.promise:entry;}
+   catch(error){if(error.exited===true)return;throw error;}
+   await handle.terminate('manager_close');
+  }));
+ }
  return {launch,recover,close};
 }

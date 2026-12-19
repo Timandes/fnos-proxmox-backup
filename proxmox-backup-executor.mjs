@@ -7,9 +7,10 @@ import {fail} from './proxmox-backup-model.mjs';
 export function createExecutor({store,cronAdapter,processes,shares,clock=Date.now,monotonicNow=()=>performance.now()}){
  const now=typeof clock==='function'?clock:()=>clock.now();
  const later=clock.setTimeout?.bind(clock)??setTimeout,clear=clock.clearTimeout?.bind(clock)??clearTimeout;
- const entries=new Map(),resources=new Map();let recovery,closed=false,tail=Promise.resolve();
+ const entries=new Map(),resources=new Map();let recovery,backgroundError,closed=false,tail=Promise.resolve();
  const iso=()=>new Date(now()).toISOString();
  function serial(fn){const p=tail.then(fn);tail=p.catch(()=>{});return p;}
+ function background(promise){void promise.catch(()=>{backgroundError??='storage_unavailable';});}
  function recover(){
   return recovery??=(async()=>{
    const results=await processes.recover();
@@ -31,8 +32,9 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
  function requestStop(e,state,detail){
   if(e.provenExit)return;
   e.decision??={state,detail};
-  if(e.phase==='queued')return;
-  void store.settleRun(e.run.id,{expectedStates:['running'],patch:{state:'stopping'}}).catch(error=>{if(error.code!=='run_state_changed')e.storageError=error;});
+  e.controller.abort();
+  if(e.phase==='queued'||e.phase==='claiming')return;
+  void store.settleRun(e.run.id,{expectedStates:['running'],patch:{state:'stopping'}}).catch(error=>{if(error.code!=='run_state_changed')backgroundError??='storage_unavailable';});
   if(e.handle&&!e.terminating){
    e.terminating=true;
    // Failure to prove exit intentionally retains the claim and timer.
@@ -41,9 +43,10 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
  }
  function expire(e){
   if(!entries.has(e.run.id)||e.decision)return;
+  if(e.phase==='claiming'){e.timeoutPending=true;e.controller.abort();return;}
   if(e.phase==='queued'){
    e.decision={state:'expired',detail:'schedule_missed'};
-   void serial(async()=>{await settle(e,e.decision);await pump();});
+   background(serial(async()=>{await settle(e,e.decision);await pump();}));
   }else requestStop(e,'timed_out','cli_timeout');
  }
  function decideOutcome(e,outcome){
@@ -57,10 +60,10 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
  async function launch(e){
   e.phase='launching';resources.set(e.resource,e.run.id);
   try{
-   const handle=await processes.launch({...e.plan,remainingMs:remaining(e)});e.handle=handle;e.phase='running';
+   const handle=await processes.launch({...e.plan,remainingMs:remaining(e)},{signal:e.controller.signal,remainingMs:()=>remaining(e)});e.handle=handle;e.phase='running';
    if(e.decision)requestStop(e,e.decision.state,e.decision.detail);
    // Neither failed stop nor a rejected result is proof of OS exit.
-   void Promise.all([handle.result,handle.exited]).then(([outcome])=>{e.provenExit=true;decideOutcome(e,outcome);return serial(()=>completed(e,outcome));},()=>{requestStop(e,'failed','operation_interrupted');});
+   background(Promise.all([handle.result,handle.exited]).then(([outcome])=>{e.provenExit=true;decideOutcome(e,outcome);return serial(()=>completed(e,outcome));},()=>{requestStop(e,'failed','operation_interrupted');}));
   }catch(error){
    if(error.exited===true)await serial(()=>completed(e,{state:'failed',detail:safeDetail(error.code)}));
    else requestStop(e,'failed','operation_interrupted');
@@ -74,8 +77,19 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
    if(!(remaining(e)>0)){e.decision={state:'expired',detail:'schedule_missed'};await settle(e,e.decision);continue;}
    if(resources.has(e.resource)&&entries.get(resources.get(e.resource))?.run.taskId===e.run.taskId)continue;
    if(resources.has(e.resource)){await settle(e,{state:'failed',detail:'operation_busy'});continue;}
+   // Claim may already be committed while its Promise is still pending.
+   e.phase='claiming';
    const claimed=await store.claimRun(e.run.id,{now:iso()});
-   if(claimed){e.run=claimed;void launch(e);}
+   if(claimed){
+    e.run=claimed;
+    if(e.timeoutPending||e.decision||!(remaining(e)>0)){
+     e.decision??={state:'timed_out',detail:'cli_timeout'};
+     await settle(e,e.decision); // No process was created for this claim.
+    }else background(launch(e));
+   }else{
+    e.phase='queued';
+    if(e.timeoutPending)expire(e);
+   }
   }
  }
  async function prepare(resolved,uid){
@@ -95,6 +109,7 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
   const received=now(),acceptedMono=monotonicNow();
   await recover();
   if(closed)fail('workflow_unavailable',503);
+   if(backgroundError)fail('storage_unavailable',503);
    const resolved=await store.resolveTask(request.taskId,{canonical:true,allowMissingCredential:true}),{task}=resolved;
    const uid=task.executionUid??(request.trigger==='manual'?request.triggeredByUid:null);
    let duration=task.execution.timeoutSeconds*1000,deadline,prepared;
@@ -109,6 +124,7 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
    if(!Number.isFinite(deadline))fail('invalid_run');
    return serial(async()=>{
    if(closed)fail('workflow_unavailable',503);
+   if(backgroundError)fail('storage_unavailable',503);
    const admission=await store.admitRun(request,{now:iso(),requestedAt:new Date(received).toISOString(),expired:monotonicNow()-acceptedMono>=deadline-received,deadlineAt:new Date(deadline).toISOString(),executionUid:uid,configurationKey:resolved.configurationKey,...(prepared.failureDetail?{failureDetail:prepared.failureDetail}:{})});
    const run=admission.run;
    if(admission.duplicate||run.state!=='queued')return run;
@@ -122,11 +138,11 @@ export function createExecutor({store,cronAdapter,processes,shares,clock=Date.no
     prepared.plan.config=structuredClone(bound.task.config);
    }
    prepared.plan.configurationKey=run.configurationKey;prepared.plan.executionUid=run.executionUid;
-   const e={run,plan:{...prepared.plan,runId:run.id},resource:prepared.resource,phase:'queued',acceptedMono,duration:Math.max(0,deadline-received)};
+   const e={run,plan:{...prepared.plan,runId:run.id},resource:prepared.resource,phase:'queued',controller:new AbortController(),acceptedMono,duration:Math.max(0,deadline-received)};
    entries.set(run.id,e);arm(e);
    for(const id of admission.stopRunIds){const old=entries.get(id);if(old)requestStop(old,'cancelled','operation_interrupted');}
    // Receipt never waits for launching, capacity, predecessor exit or outcome.
-   void serial(pump);return run;
+   background(serial(pump));return run;
   });
  }
  async function configurationChanged({taskId,targetId}={}){

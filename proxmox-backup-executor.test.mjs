@@ -30,3 +30,87 @@ test('preflight_rollback_monotonic_expiry_keeps_original_receipt_and_deadline',a
 test('unrelated_manual_admission_does_not_wait_for_pending_preflight',async t=>{const f=await fixture(t,createExecutor),slow=await f.task({config:{shareId:'slow',source:'docs'}}),fast=await f.task();let release,entered;const gate=new Promise(r=>{release=r;}),ready=new Promise(r=>{entered=r;});f.shares.resolve=async(uid,id)=>{if(id==='slow'){entered();await gate;}return {path:'/synthetic/'+id};};const pending=f.executor.submit(f.request(slow));await ready;let received=false;const other=f.executor.submit(f.request(fast)).then(r=>{received=true;return r;});try{await until(()=>received&&f.handles.some(h=>h.plan.taskId===fast.id));}finally{release();await pending;await other;}});
 test('pending_preflight_does_not_hold_completed_run_quota',async t=>{const f=await fixture(t,createExecutor);await f.store.saveSettings({scheduledConcurrency:1});const active=await f.task({scheduled:true}),queued=await f.task({scheduled:true}),slow=await f.task({config:{shareId:'slow',source:'docs'}});await f.executor.submit(f.request(active,'schedule'));await flush();await f.executor.submit(f.request(queued,'schedule'));let release,entered;const gate=new Promise(r=>{release=r;}),ready=new Promise(r=>{entered=r;});f.shares.resolve=async(uid,id)=>{if(id==='slow'){entered();await gate;}return {path:'/synthetic/'+id};};const pending=f.executor.submit(f.request(slow));await ready;f.handles[0].finish();try{await until(()=>f.handles.some(h=>h.plan.taskId===queued.id));}finally{release();await pending;}});
 test('recovery_wait_counts_from_original_submit_receipt',async t=>{const f=await fixture(t,createExecutor),a=await f.task({timeout:1});let release,entered;const gate=new Promise(r=>{release=r;}),ready=new Promise(r=>{entered=r;});f.processes.recover=async()=>{entered();await gate;return [];};const received=f.now(),pending=f.executor.submit(f.request(a));await ready;await f.advance(1000);release();const r=await pending;assert.equal(r.state,'expired');assert.equal(Date.parse(r.requestedAt),received);assert.equal(Date.parse(r.deadlineAt),received+1000);assert.equal(f.handles.length,0);});
+
+test('claim_committed_before_timeout_never_launches_or_writes_invalid_expired', async t => {
+ const f = await fixture(t, createExecutor);
+ const task = await f.task({timeout: 1});
+ let release, committed;
+ const gate = new Promise(resolve => { release = resolve; });
+ const ready = new Promise(resolve => { committed = resolve; });
+ const claimRun = f.store.claimRun;
+ f.store.claimRun = async (...args) => {
+  const claimed = await claimRun(...args);
+  committed();
+  await gate;
+  return claimed;
+ };
+ const run = await f.executor.submit(f.request(task));
+ await ready;
+ assert.equal((await f.store.getRun(task.id, run.id)).state, 'running');
+ await f.advance(1000);
+ release();
+ await until(async () => (await f.store.getRun(task.id, run.id)).state !== 'running');
+ await flush();
+ assert.equal(f.handles.length, 0);
+ const ended = await f.store.getRun(task.id, run.id);
+ assert.equal(ended.state, 'timed_out');
+ assert.ok(ended.startedAt);
+});
+
+test('launch_in_progress_receives_cancellation_and_live_remaining_budget', async t => {
+ const f = await fixture(t, createExecutor);
+ const task = await f.task({timeout:1});
+ let options, entered;
+ const ready = new Promise(resolve=>{entered=resolve;});
+ f.processes.launch = async (plan, launchOptions) => {
+  options=launchOptions;
+  entered();
+  await new Promise(resolve=>options.signal.addEventListener('abort',resolve,{once:true}));
+  assert.equal(options.remainingMs(), 0);
+  throw Object.assign(new Error('cancelled'),{code:'cli_timeout',exited:true});
+ };
+ const run = await f.executor.submit(f.request(task));
+ await ready;
+ assert.equal(options.remainingMs(), 1000);
+ await f.advance(1000);
+ assert.equal(options.signal.aborted, true);
+ await until(async()=>(await f.store.getRun(task.id,run.id)).state==='timed_out');
+ assert.equal(f.handles.length, 0);
+});
+
+test('executor_stop_cancels_launch_before_handle_is_available', async t => {
+ const f = await fixture(t, createExecutor);
+ const task = await f.task();
+ let entered, signal;
+ const ready = new Promise(resolve=>{entered=resolve;});
+ f.processes.launch = async (plan, options) => {
+  signal=options.signal;
+  entered();
+  await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+  throw Object.assign(new Error('cancelled'),{code:'operation_interrupted',exited:true});
+ };
+ const run = await f.executor.submit(f.request(task));
+ await ready;
+ await f.executor.stop();
+ assert.equal(signal.aborted,true);
+ await until(async()=>(await f.store.getRun(task.id,run.id)).state==='interrupted');
+ assert.equal(f.handles.length,0);
+});
+
+test('background_settlement_failure_is_contained_and_blocks_new_admission', async t => {
+ const f = await fixture(t, createExecutor);
+ const task = await f.task();
+ const run = await f.executor.submit(f.request(task));
+ await until(()=>f.handles.length===1);
+ let failed;
+ const observed = new Promise(resolve=>{failed=resolve;});
+ f.store.settleRun = async () => {
+  failed();
+  throw Object.assign(new Error('synthetic private diagnostic'),{code:'storage_unavailable'});
+ };
+ f.handles[0].finish();
+ await observed;
+ await flush();
+ await assert.rejects(f.executor.submit(f.request(task)),{code:'storage_unavailable'});
+ assert.equal((await f.store.getRun(task.id,run.id)).state,'running');
+});

@@ -299,3 +299,121 @@ test('launch_pre_spawn_failure_marks_proven_absence_but_lease_collision_does_not
  await assert.rejects(manager.launch({runId:'collision'}),error=>error.exited!==true);
  }finally{await manager.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('slow_runtime_crossing_deadline_never_releases_a_worker', linux, async () => {
+ const s = await setup();
+ const {createRunProcessManager} = await import('./proxmox-backup-run-process.mjs');
+ let release, entered;
+ const gate = new Promise(resolve => { release = resolve; });
+ const ready = new Promise(resolve => { entered = resolve; });
+ const controller = new AbortController();
+ let remaining = 1000;
+ const manager = createRunProcessManager({stateDir:s.dir,workerPath:fixture,getRuntime:async()=>{
+  entered();
+  await gate;
+  return {};
+ }});
+ try {
+  const pending = manager.launch({...s.plan,remainingMs:1000}, {signal:controller.signal,remainingMs:()=>remaining});
+  await ready;
+  remaining = 0;
+  controller.abort();
+  // Cancellation must finish without waiting for this lookup to resolve.
+  await assert.rejects(pending, error => error.code === 'cli_timeout' && error.exited === true);
+  release();
+  await delay(10);
+  assert.deepEqual(await pids(s.plan.config.pidFile), []);
+ } finally {
+  release();
+  await manager.close();
+  await cleanup(s);
+ }
+});
+
+test('launch_rechecks_budget_after_payload_before_native_release', linux, async () => {
+ const s = await setup();
+ const {createRunProcessManager} = await import('./proxmox-backup-run-process.mjs');
+ const controller = new AbortController();
+ let remaining = 1000;
+ let releaseCount = 0;
+ const manager = createRunProcessManager({stateDir:s.dir,workerPath:fixture,spawn:(...args)=>{
+  const child = spawn(...args);
+  const end = child.stdio[4].end.bind(child.stdio[4]);
+  child.stdio[4].end = (...values) => {
+   const result = end(...values);
+   remaining = 0;
+   controller.abort();
+   return result;
+  };
+  const write = child.stdio[3].write.bind(child.stdio[3]);
+  child.stdio[3].write = (value,...rest) => {
+   if(value === 'A')releaseCount++;
+   return write(value,...rest);
+  };
+  return child;
+ }});
+ try {
+  await assert.rejects(manager.launch({...s.plan,remainingMs:1000}, {
+   signal:controller.signal, remainingMs:()=>remaining,
+  }), error => error.code === 'cli_timeout');
+  assert.equal(releaseCount, 0);
+  assert.deepEqual(await pids(s.plan.config.pidFile), []);
+ } finally {
+  await manager.close();
+  await cleanup(s);
+ }
+});
+
+test('runtime_wait_is_subtracted_from_private_worker_payload_budget', linux, async () => {
+ const s = await setup();
+ const {createRunProcessManager} = await import('./proxmox-backup-run-process.mjs');
+ let remaining = 1000;
+ let payload;
+ const manager = createRunProcessManager({stateDir:s.dir,workerPath:fixture,
+  getRuntime:async()=>{remaining=400;return {};},
+  spawn:(...args)=>{
+   const child = spawn(...args);
+   const end = child.stdio[4].end.bind(child.stdio[4]);
+   child.stdio[4].end = (value,...rest)=>{payload=JSON.parse(value);return end(value,...rest);};
+   return child;
+  },
+ });
+ try {
+  const handle = await manager.launch({...s.plan,remainingMs:1000}, {remainingMs:()=>remaining});
+  await handle.ready;
+  assert.equal(payload.remainingMs, 400);
+  assert.equal(payload.signal, undefined);
+  assert.equal(payload.remainingMs instanceof Function, false);
+  await handle.terminate('test');
+ } finally {
+  await manager.close();
+  await cleanup(s);
+ }
+});
+
+test('manager_close_cancels_pending_runtime_without_waiting_for_its_result', linux, async () => {
+ const s = await setup();
+ const {createRunProcessManager} = await import('./proxmox-backup-run-process.mjs');
+ let entered, release;
+ const ready = new Promise(resolve=>{entered=resolve;});
+ const gate = new Promise(resolve=>{release=resolve;});
+ const manager = createRunProcessManager({stateDir:s.dir,workerPath:fixture,getRuntime:async()=>{
+  entered();
+  await gate;
+  return {};
+ }});
+ try {
+  const pending = manager.launch({...s.plan,remainingMs:1000});
+  const rejected = assert.rejects(pending,error=>error.code==='operation_interrupted'&&error.exited===true);
+  await ready;
+  await manager.close();
+  await rejected;
+  release();
+  await delay(10);
+  assert.deepEqual(await pids(s.plan.config.pidFile), []);
+ } finally {
+  release();
+  await manager.close();
+  await cleanup(s);
+ }
+});
