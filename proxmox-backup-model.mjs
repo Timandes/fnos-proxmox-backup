@@ -64,7 +64,7 @@ export function validateTask(body,{allowUnnamed=false,old}={}){
     if(!only(c,['snapshot','archive','destinationShareId','destination','sourceTaskId'])||!validSnapshot(c.snapshot)||c.archive!=='data.pxar'||!shareId(c.destinationShareId)||c.sourceTaskId!==undefined&&!uuid(c.sourceTaskId))fail('invalid_task');
     config={snapshot:c.snapshot,archive:c.archive,destinationShareId:c.destinationShareId,destination:relativePath(c.destination),...(c.sourceTaskId===undefined?{}:{sourceTaskId:c.sourceTaskId})};
   }
-  return {name:allowUnnamed&&unnamed(body.name)?'':nameOf(body.name),type,targetId:body.targetId,config,execution:validateExecution(body.execution)};
+  return {name:allowUnnamed&&unnamed(body.name)?'':nameOf(body.name),type,targetId:body.targetId,config,execution:validateExecution(body.execution===undefined?old?.execution:body.execution)};
 }
 export const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const executionKey=(task,target)=>digest(task.type?[...executionIdentity(task),target.executionRevision]:[task.id,task.shareId,task.source,task.targetId,task.executionRevision,target.executionRevision]);

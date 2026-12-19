@@ -125,3 +125,21 @@ test('run_validator_rejects_hidden_secret_fields_before_copying_the_record',()=>
     assert.throws(()=>model.validateStoredRun(value),invalid('invalid_run'));
   }
 });
+
+test('name_only_typed_edit_preserves_custom_execution_and_execution_key',()=>{
+  const old={...task(),execution:{timeoutSeconds:60,overlapPolicy:'replace'}};
+  const validated=model.validateTask({name:'Renamed',targetId,config:{shareId:'photos',source:'Family'}},{old});
+  assert.deepEqual(validated.execution,{timeoutSeconds:60,overlapPolicy:'replace'});
+  const saved={...old,...validated,config:{...old.config,...validated.config},revision:old.revision+1};
+  assert.equal(saved.name,'Renamed');
+  assert.equal(model.executionKey(saved,target),model.executionKey(old,target));
+});
+
+test('creation_uses_execution_defaults_and_edit_can_explicitly_reset_to_them',()=>{
+  assert.deepEqual(model.validateTask(input()).execution,{timeoutSeconds:1800,overlapPolicy:'skip'});
+  const old={...task(),execution:{timeoutSeconds:60,overlapPolicy:'replace'}};
+  const validated=model.validateTask({...input(),execution:{timeoutSeconds:1800,overlapPolicy:'skip'}},{old});
+  assert.deepEqual(validated.execution,{timeoutSeconds:1800,overlapPolicy:'skip'});
+  const saved={...old,...validated,config:{...old.config,...validated.config}};
+  assert.notEqual(model.executionKey(saved,target),model.executionKey(old,target));
+});

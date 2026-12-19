@@ -78,7 +78,7 @@ RunOutcome = {state:'succeeded'|'failed',detail?:string,result?:object}
 
 Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段为 null，不能由当前配置猜测。未启动项 startedAt=null；新状态见批准的表变更稿。管理进程唯一写库，不把 SQLite 连接或秘密交给调度进程。
 
-管理 API 的 TaskInput 与完整持久化 Task 有区别：新建 backup 的 config 只提交 `{shareId,source}`，`backupId='gui-'+id`、`archive='data.pxar'` 由服务端生成，编辑时保留既有 backupId；客户端不能借编辑更换远端备份组。restore 的 config 提交完整 snapshot/archive/destinationShareId/destination。execution 可省略以取默认值，executionUid/recordOrigin/checkpoint 不接受浏览器传值。
+管理 API 的 TaskInput 与完整持久化 Task 有区别：新建 backup 的 config 只提交 `{shareId,source}`，`backupId='gui-'+id`、`archive='data.pxar'` 由服务端生成，编辑时保留既有 backupId；客户端不能借编辑更换远端备份组。restore 的 config 提交完整 snapshot/archive/destinationShareId/destination。新建时 execution 可省略以取默认值；编辑时省略 execution 保留既有执行配置，显式提交才更改。executionUid/recordOrigin/checkpoint 不接受浏览器传值。此处在 Task 2 审阅后按批准设计“仅名称变化不使执行绑定失效”澄清，禁止省略字段意外恢复默认。
 
 ## Task 1：锁定 node-cron 与统一时间适配器
 
@@ -101,7 +101,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Files:** Modify `proxmox-backup-model.mjs`, `proxmox-backup-history.mjs`, `proxmox-backup-task-revision.mjs`, `proxmox-backup-history.test.mjs`; Create `proxmox-backup-model.test.mjs`。
 
-**Interfaces:** Consumes Task 1 `parseSchedule`；Produces `validateTask(body,{allowUnnamed=false}={}):{name,type,targetId,config,execution}`、`validateExecution(value):ExecutionConfig`、`validateStoredRun(value,{taskType,legacy=false}={}):Run`、保留 `executionKey(task,target)` / `taskExpected(task,target)` / `taskRevision(task)` 名称。UID 不从 body 接受，持久化时由可信管理入口提供。
+**Interfaces:** Consumes Task 1 `parseSchedule`；Produces `validateTask(body,{allowUnnamed=false,old}={}):{name,type,targetId,config,execution}`、`validateExecution(value):ExecutionConfig`、`validateStoredRun(value,{taskType,legacy=false}={}):Run`、保留 `executionKey(task,target)` / `taskExpected(task,target)` / `taskRevision(task)` 名称。编辑时通过可信 old 继承不可变 type 和被省略的 execution；UID 不从 body 接受，持久化时由可信管理入口提供。
 
 - [ ] **Step 1: 写失败测试。** `typed_task_defaults` 断言 timeoutSeconds=1800、overlapPolicy=skip；`restore_run_owns_restore_task_but_snapshot_keeps_source_group` 断言 Run.taskId 属于 restore Task，snapshot 保留源 backupId，不能继续按 `gui-Run.taskId` 校验；`legacy_system_trigger_preserved` 接受 legacy system、拒绝新 system。`checkpoint_and_name_do_not_change_execution_key` 固定版本职责。
 
@@ -237,7 +237,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** createWorkflow 保持 create/update/targets/runs 等管理方法，新增 `run(uid,taskId,body):Promise<Run>`、`getRun(taskId,runId):Promise<Run>`、`settings()`、`updateSettings(body)`、`previewSchedule({schedule}):Promise<{occurrences:string[]}>`（接收后端当前时间后的三个 UTC 发生点）。`restore(uid,sourceBackupTaskId,body):Promise<{task,run}>` 是创建真实 restore Task 再 submit 的兼容入口，不在源 Task 下产生新 restore Run。`init/stop/close` 依序编排 store、processes、executor、scheduler；删除 tick 与 credentials/authorizeScheduled 双入口依赖。
 
-API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,execution?}`；编辑 `/tasks/:id` 的 body `{name,targetId,config,execution,expectedRevision}`；手动 `/tasks/:id/run` 与兼容 `/backup` 的 body `{expectedRevision}`。已有备份快照恢复 `/tasks/:sourceBackupTaskId/restore` 保持 body `{snapshot,archive,shareId,destination,expectedRevision}`，服务端将 shareId 映射为新 restore config.destinationShareId。重试则调用新 restore Task 的 `/run`；不再次调用源备份 Task 的 `/restore` 来冒充同 Task 重试。所有路径均在现有 PB_PREFIX+'/api' 下。
+API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,execution?}`；编辑 `/tasks/:id` 的 body `{name,targetId,config,execution?,expectedRevision}`，省略 execution 保留旧值；手动 `/tasks/:id/run` 与兼容 `/backup` 的 body `{expectedRevision}`。已有备份快照恢复 `/tasks/:sourceBackupTaskId/restore` 保持 body `{snapshot,archive,shareId,destination,expectedRevision}`，服务端将 shareId 映射为新 restore config.destinationShareId。重试则调用新 restore Task 的 `/run`；不再次调用源备份 Task 的 `/restore` 来冒充同 Task 重试。所有路径均在现有 PB_PREFIX+'/api' 下。
 
 - [ ] **Step 1: 写失败测试。** `accepted_manual_run_survives_http_disconnect` 返回前阻塞 worker，断言 HTTP 202 已收到且关闭页面不取消 Run；`restore_submission_creates_typed_owner` 断言返回新 restore Task 和其 Run、源 Task 历史未新增恢复；`enable_legacy_task_binds_current_trusted_uid_once`、`admin_b_triggers_task_as_uid_a`，CSRF 和可信网关头仍必须通过。
 
