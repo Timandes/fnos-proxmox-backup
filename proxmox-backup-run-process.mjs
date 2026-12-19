@@ -180,9 +180,13 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
  }
  async function recoverOnce(){
   await prepare();const results=[];
+  // retired owns confirmed-exit cleanup independently of on-disk metadata.
+  // Only successful housekeeping removes its entry; failure waits for recover.
+  const pending=new Set(retired.keys());
+  for(const runId of pending){queueHousekeeping(runId,retired.get(runId).lease);results.push({runId,exited:true,cleanupPending:true});}
   for(const file of await readdir(directory)){
    if(!file.endsWith('.json'))continue;
-   const runId=file.slice(0,-5);let success=false;
+   const runId=file.slice(0,-5);if(pending.has(runId))continue;let success=false;
    try{
     if(retired.has(runId)){queueHousekeeping(runId,retired.get(runId).lease);results.push({runId,exited:true,cleanupPending:true});continue;}
     // An active owner is the only code allowed to remove its lease/proof.
@@ -213,7 +217,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   for(const file of await readdir(directory)){
    if(!file.endsWith('.reaped'))continue;
    const runId=file.slice(0,-7);
-   if(active.has(runId)||retired.has(runId))continue;
+   if(pending.has(runId)||active.has(runId)||retired.has(runId))continue;
    try{if(await trustedOrphanProof(runId)){queueHousekeeping(runId,null);results.push({runId,exited:true,cleanupPending:true});}}catch{ /* Unknown proofs remain reserved. */ }
   }
   return results;

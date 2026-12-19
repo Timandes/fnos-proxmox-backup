@@ -268,3 +268,26 @@ test('launch_reclaims_only_its_trusted_orphan_proof_without_stopping_other_run',
   await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
  }finally{await cleanup(s);}
 });
+
+for(const fault of ['proof-unlink','last-directory-sync'])test('same_manager_retries_retired_without_lease_'+fault,linux,async t=>{
+ const fs=await import('node:fs/promises'),{syncBuiltinESMExports}=await import('node:module');const s=await setup();let injected=0;
+ const unlinkOriginal=fs.default.unlink,openOriginal=fs.default.open,directory=join(s.dir,'runs');
+ try{
+  const h=await s.manager.launch(s.plan);await h.ready;
+  if(fault==='proof-unlink')t.mock.method(fs.default,'unlink',async path=>{
+   if(path===join(directory,'run-1.reaped')&&injected++===0)throw Object.assign(Error('synthetic one-shot proof failure'),{code:'EIO'});return unlinkOriginal(path);
+  });
+  else t.mock.method(fs.default,'open',async(...args)=>{
+   const fd=await openOriginal(...args);
+   if(args[0]===directory){const sync=fd.sync.bind(fd);fd.sync=async()=>{
+    if((await readdir(directory)).length===0&&injected++===0)throw Object.assign(Error('synthetic one-shot final sync failure'),{code:'EIO'});return sync();
+   };}return fd;
+  });
+  syncBuiltinESMExports();await h.terminate('test');await h.exited;await until(()=>injected>0);await delay(40);assert.equal(injected,1,'Housekeeping must not spin after failure');
+  assert.deepEqual(await readdir(directory),fault==='proof-unlink'?['run-1.reaped']:[]);
+  t.mock.restoreAll();syncBuiltinESMExports();
+  assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true,cleanupPending:true}],'Explicit recovery owns pending state even without a lease or proof');
+  let next;await until(async()=>{try{next=await s.manager.launch(s.plan);return true;}catch(error){assert.match(error.message,/cleanup is pending/);return false;}});
+  await next.ready;await next.terminate('test');await until(async()=>(await readdir(directory)).length===0);
+ }finally{t.mock.restoreAll();syncBuiltinESMExports();await cleanup(s);}
+});
