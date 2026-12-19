@@ -1,5 +1,6 @@
 import {spawn as nodeSpawn} from 'node:child_process';
-import {open,mkdir,chmod,readFile,writeFile,readdir,unlink} from 'node:fs/promises';
+import {open,mkdir,chmod,readFile,writeFile,readdir,unlink,lstat} from 'node:fs/promises';
+import {constants} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
@@ -19,9 +20,28 @@ function groupGone(pgid){try{process.kill(-pgid,0);return false;}catch(error){if
  * Neither message releases run ownership: only supervisor reaping does that. */
 export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn=nodeSpawn,clock=()=>Date.now(),monotonicNow=()=>performance.now()}={}){
  if(!stateDir)throw new Error('stateDir is required');
- const directory=join(stateDir,'runs'),active=new Map();let closing=false;
+ const directory=join(stateDir,'runs'),active=new Map();let closing=false,recovery=Promise.resolve();
  async function prepare(){if(process.platform!=='linux')throw new Error('Run supervisor requires Linux');await mkdir(directory,{recursive:true,mode:0o700});await chmod(directory,0o700);}
  const leasePath=id=>join(directory,`${id}.json`);
+ // The private filesystem is the trust boundary, not the numeric PID. A
+ // complete lease from a different boot describes processes that cannot live
+ // in this boot, even if their PID values now belong to unrelated processes.
+ async function trustedLease(runId){
+  const dir=await lstat(directory);
+  if(!dir.isDirectory()||(dir.mode&0o777)!==0o700||dir.uid!==process.getuid())throw new Error('Untrusted run directory');
+  const file=await open(leasePath(runId),constants.O_RDONLY|constants.O_NOFOLLOW);
+  try{
+   const info=await file.stat();
+   if(!info.isFile()||(info.mode&0o777)!==0o600||info.nlink!==1||info.uid!==process.getuid())throw new Error('Untrusted run lease');
+   const lease=JSON.parse(await file.readFile('utf8'));
+   const pid=value=>Number.isSafeInteger(value)&&value>1;
+   const ticks=value=>typeof value==='string'&&/^[0-9]+$/.test(value);
+   if(lease.runId!==runId||!/^[A-Za-z0-9_-]{1,128}$/.test(runId)||
+      typeof lease.bootId!=='string'||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(lease.bootId)||
+      !pid(lease.pid)||!pid(lease.pgid)||!pid(lease.supervisorPgid)||!ticks(lease.startTime)||!ticks(lease.workerStartTime))throw new Error('Incomplete run lease');
+   return lease;
+  }finally{await file.close();}
+ }
  async function authenticated(lease){
   if(!Number.isSafeInteger(lease.pid)||lease.pid<=1||!Number.isSafeInteger(lease.pgid)||lease.pgid<=1)return false;
   if(lease.bootId!==(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim())return false;
@@ -36,12 +56,13 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   throw new Error('Run exit confirmation timed out; lease retained');
  }
  async function launch(plan){
-  await prepare();if(closing)throw new Error('Run manager is closed');
+  await recovery;await prepare();if(closing)throw new Error('Run manager is closed');
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(plan.runId))throw new Error('Invalid runId');
   if(active.has(plan.runId))throw new Error('Run is active');
   const reserved=deferred();active.set(plan.runId,reserved);
   const ready=deferred(),result=deferred(),exited=deferred(),born=deferred(),closed=deferred();
   let lease,outcome,stopped=false,proof=false,termination;
+  const waitExited=()=>Promise.race([exited.promise,delay(10000,undefined,{ref:false}).then(()=>{throw new Error('Run exit confirmation timed out; lease retained');})]);
   let child,proofFile,ownsLease=false;
   try{
    // The lease reservation prevents replacing an unrecovered run from a prior manager.
@@ -67,10 +88,14 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
      if(termination)return termination;
      termination=(async()=>{
       if(!active.has(plan.runId))return;
-      const persisted=JSON.parse(await readFile(leasePath(plan.runId),'utf8'));
-      if(JSON.stringify(persisted)!==JSON.stringify(lease)||!await authenticated(persisted))throw new Error('Run identity mismatch; lease retained');
+      let persisted;
+      try{persisted=JSON.parse(await readFile(leasePath(plan.runId),'utf8'));}
+      catch(error){if(error.code==='ENOENT'&&proof){await waitExited();return;}throw error;}
+      if(JSON.stringify(persisted)!==JSON.stringify(lease))throw new Error('Run identity mismatch; lease retained');
+      if(proof&&!await identity(lease.pid)&&groupGone(lease.pgid)){await waitExited();return;}
+      if(!await authenticated(persisted))throw new Error('Run identity mismatch; lease retained');
       stopped=true;child.stdio[3].end('S');
-      await Promise.race([exited.promise,delay(10000,undefined,{ref:false}).then(()=>{throw new Error('Run exit confirmation timed out; lease retained');})]);
+      await waitExited();
      })().catch(error=>{termination=undefined;throw error;});return termination;
     }};
    reserved.resolve(handle);active.set(plan.runId,handle);
@@ -94,14 +119,22 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
    reserved.reject(error);throw error;
   }finally{await proofFile?.close();}
  }
- async function recover(){
+ async function recoverOnce(){
   await prepare();const results=[];
   for(const file of await readdir(directory)){
    if(!file.endsWith('.json'))continue;
    const runId=file.slice(0,-5);let success=false;
    try{
-    const lease=JSON.parse(await readFile(leasePath(runId),'utf8'));
+    // An active owner is the only code allowed to remove its lease/proof.
+    const entry=active.get(runId);
+    if(entry){const handle=entry.promise?await entry.promise:entry;await handle.terminate('recover');results.push({runId,exited:true});continue;}
+    const lease=await trustedLease(runId);
     const bootId=(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
+    if(lease.bootId.toLowerCase()!==bootId.toLowerCase()){
+     await unlink(leasePath(runId));
+     await unlink(join(directory,`${runId}.reaped`)).catch(error=>{if(error.code!=='ENOENT')throw error;});
+     results.push({runId,exited:true});continue;
+    }
     const reaped=(await readFile(join(directory,`${runId}.reaped`),'utf8').catch(()=>''))==='reaped\n';
     if(lease.runId===runId&&lease.bootId===bootId&&reaped&&!await identity(lease.pid)&&groupGone(lease.pgid)){
      await unlink(leasePath(runId));await unlink(join(directory,`${runId}.reaped`));results.push({runId,exited:true});continue;
@@ -110,7 +143,6 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
      // An absent supervisor alone cannot prove that escaped descendants exited.
      results.push({runId,exited:false});continue;
     }
-    if(active.has(runId)&&!active.get(runId).promise){await active.get(runId).terminate('recover');results.push({runId,exited:true});continue;}
     const killer=nodeSpawn(supervisor,['--stop',String(lease.pid),lease.startTime,lease.bootId],{stdio:'ignore'});
     await new Promise((resolve,reject)=>{killer.once('error',reject);killer.once('exit',code=>code===0?resolve():reject(new Error('Run identity changed; lease retained')));});
     await waitAbsent(lease);
@@ -121,6 +153,7 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
   }
   return results;
  }
+ function recover(){const operation=recovery.then(recoverOnce);recovery=operation.catch(()=>{});return operation;}
  async function close(){closing=true;await Promise.all([...active.values()].map(async entry=>{const handle=entry.promise?await entry.promise:entry;await handle.terminate('manager_close');}));}
  return {launch,recover,close};
 }

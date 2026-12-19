@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,readdir,rm,stat} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,readdir,rm,stat,chmod,link,symlink} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -57,6 +57,9 @@ test('failed_kill_keeps_lease_and_capacity',linux,async()=>{
  const lease=JSON.parse(original);lease.bootId='wrong-boot';await writeFile(path,JSON.stringify(lease));
  let exited=false;h.exited.then(()=>{exited=true;});await assert.rejects(h.terminate('timeout'),/identity/);await delay(60);
  assert.equal(exited,false);assert.equal((await stat(path)).isFile(),true);await assert.rejects(s.manager.launch(s.plan),/active/);
+ lease.bootId='11111111-1111-4111-8111-111111111111';await writeFile(path,JSON.stringify(lease));
+ assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:false}]);await assert.rejects(h.terminate('timeout'),/identity/);
+ assert.equal((await stat(path)).isFile(),true);assert.equal(exited,false);
  await writeFile(path,original);await h.terminate('cleanup');
  }finally{await cleanup(s);}
 });
@@ -118,4 +121,58 @@ test('escaped_process_group_descendants_are_adopted_and_reaped',linux,async()=>{
  await until(async()=> (await pids(s.plan.config.pidFile)).length===3);const ids=await pids(s.plan.config.pidFile);
  await h.terminate('cleanup');await h.exited;await assertGone(ids);
  }finally{await cleanup(s);}
+});
+
+test('recover_waits_for_the_active_handle_finalizer_before_cleaning_reaped_lease',linux,async()=>{
+ let releaseClose,intercept=true;
+ const s=await setup((...args)=>{
+  const child=spawn(...args);if(!intercept)return child;intercept=false;const emit=child.emit.bind(child);
+  child.emit=(event,...values)=>{if(event==='close'){releaseClose=()=>emit(event,...values);return true;}return emit(event,...values);};return child;
+ });
+ try{
+  s.plan.config.finish=true;const handle=await s.manager.launch(s.plan);await handle.ready;
+  const path=join(s.dir,'runs','run-1.json'),lease=JSON.parse(await readFile(path,'utf8'));
+  await until(async()=>gone(lease.pid)&&(await readFile(join(s.dir,'runs','run-1.reaped'),'utf8').catch(()=>''))==='reaped\n'&&!!releaseClose);
+  let recovered=false;
+  const first=s.manager.recover().then(value=>{recovered=true;return value;});const second=s.manager.recover();
+  await delay(60);assert.equal(recovered,false,'Recovery must wait for the owning Handle finalizer');
+  assert.equal((await stat(path)).isFile(),true);
+  releaseClose();releaseClose=undefined;
+  assert.deepEqual(await first,[{runId:'run-1',exited:true}]);assert.deepEqual(await second,[]);
+  await handle.exited;assert.equal((await handle.result).state,'succeeded');
+  assert.deepEqual(await readdir(join(s.dir,'runs')),[]);
+  const next=await s.manager.launch({...s.plan,config:{...s.plan.config,finish:false}});await next.terminate('cleanup');
+ }finally{releaseClose?.();await s.manager.close().catch(()=>{});await rm(s.dir,{recursive:true,force:true});}
+});
+
+test('recover_releases_complete_prior_boot_lease_without_signalling_reused_processes',linux,async()=>{
+ const s=await setup();const other=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ try{
+  await s.manager.recover();
+  const text=await readFile(`/proc/${other.pid}/stat`,'utf8'),fields=text.slice(text.lastIndexOf(')')+2).split(' ');
+  const currentBoot=(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
+  const oldBoot=currentBoot==='11111111-1111-4111-8111-111111111111'?'22222222-2222-4222-8222-222222222222':'11111111-1111-4111-8111-111111111111';
+  const lease={runId:'run-1',bootId:oldBoot,pid:other.pid,startTime:fields[19],pgid:other.pid,workerStartTime:fields[19],supervisorPgid:Number(fields[2])};
+  await writeFile(join(s.dir,'runs','run-1.json'),JSON.stringify(lease),{mode:0o600});
+  assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true}]);
+  assert.equal(gone(other.pid),false);assert.deepEqual(await readdir(join(s.dir,'runs')),[]);
+  const h=await s.manager.launch(s.plan);await h.terminate('cleanup');
+ }finally{other.kill('SIGKILL');await cleanup(s);}
+});
+
+test('historical_boot_recovery_keeps_incomplete_or_untrusted_lease_files',linux,async()=>{
+ for(const variant of ['incomplete','wrong-name','permissions','hardlink','symlink']){
+ const s=await setup();try{
+  await s.manager.recover();const path=join(s.dir,'runs','run-1.json');
+  const lease={runId:'run-1',bootId:'11111111-1111-4111-8111-111111111111',pid:process.pid,startTime:'1',pgid:process.pid,workerStartTime:'1',supervisorPgid:process.pid};
+  if(variant==='incomplete')delete lease.workerStartTime;
+  if(variant==='wrong-name')lease.runId='another-run';
+  const target=variant==='symlink'?join(s.dir,'runs','target'):path;
+  await writeFile(target,JSON.stringify(lease),{mode:0o600});
+  if(variant==='permissions')await chmod(path,0o644);
+  if(variant==='hardlink')await link(path,join(s.dir,'runs','alias'));
+  if(variant==='symlink')await symlink(target,path);
+  assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:false}],variant);
+  assert.equal((await readFile(path,'utf8')),JSON.stringify(lease),variant);
+ }finally{await cleanup(s);}}
 });
