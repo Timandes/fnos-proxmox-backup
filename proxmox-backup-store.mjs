@@ -50,6 +50,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
     return {...t,...(!canonical&&t.type==='backup'?t.config:{}),schedule:!canonical&&t.type==='backup'?(schedule??{enabled:false}):schedule,targetRevision:a.revision,expectedRevision:taskExpected({...t,schedule:!canonical&&t.type==='backup'?(schedule??{enabled:false}):schedule},a),state:last?.state??'idle',...(last?{lastRun:last}:{}),...(!canonical&&manual?{manualBackupAt:manual.finishedAt,manualBackupFor:key}:{})};}
   function putTarget(t){database.prepare('INSERT INTO targets VALUES(?,?,?,?,?,?)').run(t.id,t.name,JSON.stringify(t.connection),t.secret,t.revision,t.executionRevision);}
   function putTask(t){insertTask(database,t);}
+  function pruneRuns(){database.prepare("DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE state NOT IN ('queued','running','stopping') ORDER BY COALESCE(requested_at,started_at) DESC,id DESC LIMIT -1 OFFSET ?)").run(historyLimit);}
   function putRun(value,{migration=false}={}){
     const task=taskRow(value.taskId),existing=database.prepare('SELECT task_id,record_origin,body FROM runs WHERE id=?').get(value.id);
     if(existing&&existing.task_id!==value.taskId)fail('invalid_run');
@@ -67,7 +68,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
     }
     const r=validateStoredRun(input,{taskType:task.type,legacy:migration});writeRun(database,r);
     if(!migration)database.prepare("UPDATE metadata SET value=max(value,?) WHERE key='run_sequence'").run(r.requestSeq);
-    if(!migration)database.prepare("DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE state NOT IN ('queued','running','stopping') ORDER BY COALESCE(requested_at,started_at) DESC,id DESC LIMIT -1 OFFSET ?)").run(historyLimit);
+    if(!migration)pruneRuns();
     return r;
   }
   async function init(){
@@ -121,7 +122,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
   async function access(fn){await init();try{await checkFiles();const result=fn();await checkFiles();return copy(result);}catch(e){if(e.code)throw e;fail('storage_unavailable',503);}}
   const targetVersion=(t,v)=>{if(v!==t.revision)fail('target_changed',409);};
   const taskVersion=(t,v)=>{if(v!==undefined&&v!==taskExpected(t,targetRow(t.targetId))&&v!==taskExpected({...t,schedule:t.type==='backup'?(t.schedule??{enabled:false}):t.schedule},targetRow(t.targetId)))fail('task_changed',409);};
-  const runStore=createRunStore({db:()=>database,access,transaction,taskRow,targetRow,taskVersion,publicTask,clock});
+  const runStore=createRunStore({db:()=>database,access,transaction,taskRow,targetRow,taskVersion,publicTask,clock,pruneRuns});
   return {
     ...runStore.methods,
     init,

@@ -12,10 +12,10 @@ const time=value=>{
 
 // All callbacks are private to the owning store and execute synchronously inside
 // its short transactions. This module never opens another business connection.
-export function createRunStore({db,access,transaction,taskRow,targetRow,taskVersion,publicTask,clock}){
+export function createRunStore({db,access,transaction,taskRow,targetRow,taskVersion,publicTask,clock,pruneRuns}){
  const rows=sql=>db().prepare(sql).all().map(row=>JSON.parse(row.body));
  const read=id=>{const row=db().prepare('SELECT body FROM runs WHERE id=?').get(id);if(!row)fail('run_not_found',404);return JSON.parse(row.body);};
- const save=r=>{const validated=validateStoredRun(r,{taskType:taskRow(r.taskId).type,legacy:r.recordOrigin==='legacy'});writeRun(db(),validated);return validated;};
+ const save=r=>{const validated=validateStoredRun(r,{taskType:taskRow(r.taskId).type,legacy:r.recordOrigin==='legacy'});writeRun(db(),validated);pruneRuns();return validated;};
  const settings=()=>({scheduledConcurrency:db().prepare("SELECT value FROM metadata WHERE key='scheduled_concurrency'").get().value});
  function bind(task,identity){
   if(!uid(identity))fail('invalid_run');

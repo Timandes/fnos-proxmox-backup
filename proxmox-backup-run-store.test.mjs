@@ -125,3 +125,59 @@ test('sequence_settings_checkpoint_persist_and_repeated_local_time_is_not_replay
  const next=await reopened.admitRun({...request,occurrence:occurrence(1)},options);assert.equal(next.run.requestSeq,accepted.run.requestSeq+1);
  const repeated={...occurrence(2),localKey:occurrence(1).localKey};await assert.rejects(reopened.admitRun({...request,occurrence:repeated},options),{code:'schedule_missed'});
 });
+
+test('new_settlement_enforces_history_limit_without_old_writer',async t=>{
+ const f=await fixture(t,{historyLimit:1}),task=await f.task();let latest;
+ for(let minute=0;minute<3;minute++){
+  const at=`2030-01-01T00:0${minute}:00.000Z`,run=(await f.admit(task,{}, {now:at})).run;
+  await f.store.claimRun(run.id,{now:at});latest=await f.store.settleRun(run.id,{expectedStates:['running'],patch:{state:'succeeded',finishedAt:at}});
+  assert.equal(latest.id,run.id);assert.equal(latest.state,'succeeded');
+ }
+ const retained=await f.store.listRuns(task.id);assert.deepEqual(retained.map(r=>r.id),[latest.id]);
+});
+
+test('new_terminal_admission_is_bounded_and_returns_accepted_run',async t=>{
+ for(const state of ['skipped','expired'])await t.test(state,async t=>{
+  const f=await fixture(t,{historyLimit:1}),task=await f.task();let active,latest;
+  if(state==='skipped'){active=(await f.admit(task)).run;await f.store.claimRun(active.id,{now});}
+  for(let minute=1;minute<4;minute++){
+   const at=`2030-01-01T00:0${minute}:00.000Z`;
+   const admission=await f.admit(task,{}, {now:at,...(state==='expired'?{deadlineAt:at}:{})});
+   latest=admission.run;assert.equal(latest.state,state);assert.equal(latest.requestedAt,at);assert.equal(latest.finishedAt,at);assert.equal(admission.duplicate,false);assert.deepEqual(admission.stopRunIds,[]);
+  }
+  const retained=await f.store.listRuns(task.id);assert.deepEqual(retained.filter(r=>r.state===state).map(r=>r.id),[latest.id]);
+  assert.equal(retained.length,active?2:1);if(active)assert.equal((await f.store.getRun(task.id,active.id)).state,'running');
+ });
+});
+
+test('batch_cancellation_is_bounded_but_returns_all_cancelled_runs_and_protects_activity',async t=>{
+ const f=await fixture(t,{historyLimit:1,policy:'replace'}),a=await f.task(),b=await f.task(),c=await f.task();
+ const stopping=(await f.admit(a)).run;await f.store.claimRun(stopping.id,{now});const queued=(await f.admit(a)).run;
+ const running=(await f.admit(b)).run;await f.store.claimRun(running.id,{now});const pending=(await f.admit(c)).run;
+ const tasks=[];const cancellations=[];
+ for(let minute=1;minute<4;minute++){const task=await f.store.saveSchedule((await f.task()).id,schedule);tasks.push(task);cancellations.push((await f.admit(task,{trigger:'schedule',triggeredByUid:null,scheduleRevision:task.scheduleRevision,occurrence:occurrence()}, {now:`2030-01-01T00:0${minute}:00.000Z`})).run);}
+ const cancelled=await f.store.cancelQueued({scheduledOnly:true,detail:'operation_interrupted'});
+ assert.deepEqual(cancelled.map(r=>r.id).sort(),cancellations.map(r=>r.id).sort());assert(cancelled.every(r=>r.state==='cancelled'&&r.detail==='operation_interrupted'&&r.finishedAt));
+ const all=(await Promise.all([a,b,c,...tasks].map(task=>f.store.listRuns(task.id)))).flat();assert.equal(all.filter(r=>r.state==='cancelled').length,1);
+ assert.equal((await f.store.getRun(a.id,stopping.id)).state,'stopping');assert.equal((await f.store.getRun(b.id,running.id)).state,'running');assert.equal((await f.store.getRun(a.id,queued.id)).state,'queued');assert.equal((await f.store.getRun(c.id,pending.id)).state,'queued');
+});
+
+test('old_bridge_and_new_settlement_share_one_terminal_history_budget',async t=>{
+ const f=await fixture(t,{historyLimit:1}),task=await f.task();let latest;
+ for(let minute=0;minute<3;minute++){
+  const at=`2030-01-01T00:0${minute}:00.000Z`,run=(await f.admit(task,{}, {now:at})).run;await f.store.claimRun(run.id,{now:at});
+  latest=minute===1?await f.store.settleRun(run.id,{expectedStates:['running'],patch:{state:'succeeded',finishedAt:at}}):await f.store.upsertRun({id:run.id,taskId:task.id,kind:'backup',trigger:'manual',configurationKey:run.configurationKey,state:'succeeded',startedAt:at,finishedAt:at});
+  assert.deepEqual((await f.store.listRuns(task.id)).map(r=>r.id),[latest.id]);
+ }
+});
+
+test('automatic_terminal_pruning_does_not_replay_scheduled_checkpoint',async t=>{
+ const f=await fixture(t,{historyLimit:1}),task=await f.store.saveSchedule((await f.task()).id,schedule);
+ const req={trigger:'schedule',triggeredByUid:null,scheduleRevision:task.scheduleRevision};
+ const first=await f.admit(task,{...req,occurrence:occurrence()},{now:'2030-01-01T00:31:00.000Z'});
+ const second=await f.admit(task,{...req,occurrence:occurrence(1)},{now:'2030-01-01T00:32:00.000Z'});
+ assert.equal(second.run.state,'expired');assert.equal(second.run.finishedAt,'2030-01-01T00:32:00.000Z');assert.deepEqual((await f.store.listRuns(task.id)).map(r=>r.id),[second.run.id]);
+ await assert.rejects(f.store.getRun(task.id,first.run.id),{code:'run_not_found'});
+ await assert.rejects(f.admit(task,{...req,occurrence:occurrence()},{now:'2030-01-01T00:32:00.000Z'}),{code:'schedule_missed'});
+ const duplicate=await f.admit(task,{...req,occurrence:occurrence(1)},{now:'2030-01-01T00:32:00.000Z'});assert.equal(duplicate.duplicate,true);assert.equal(duplicate.run.id,second.run.id);
+});
