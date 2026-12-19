@@ -92,6 +92,7 @@ export function createScheduler({ adapter = createCronAdapter(), send, onError =
 export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = fork }) {
   let child = null, tasks = [], state = 'stopped', restarts = 0, generation = 0;
   let restartTimer = null, failures = 0, healthyAt = null;
+  let retiring = false, waitingStart = null;
   const accepted = new Map();
   const pending = new Set();
   const report = (code, request) => {
@@ -176,8 +177,18 @@ export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = 
         }).finally(() => pending.delete(token));
       });
       const lost = () => {
-        if (child !== endpoint || epoch !== generation) return;
-        child = null; report('scheduler_exited'); resolve();
+        if (child !== endpoint) return;
+        child = null; resolve();
+        if (retiring) {
+          retiring = false; healthyAt = null;
+          const waiting = waitingStart; waitingStart = null;
+          if (waiting) {
+            if (waiting.generation === generation && state !== 'stopped') void launch().then(waiting.resolve);
+            else waiting.resolve();
+          }
+          return;
+        }
+        report('scheduler_exited');
         if (state === 'stopped') return;
         if (healthyAt !== null && Date.now() - healthyAt >= 60000) failures = 0;
         healthyAt = null; restart();
@@ -196,12 +207,27 @@ export function createSchedulerProcess({ onTrigger, onError = () => {}, spawn = 
     });
   }
   return { start(next) {
+    if (waitingStart) { sync(next); return waitingStart.promise; }
     if (state !== 'stopped' && state !== 'failed') { sync(next); return Promise.resolve(); }
-    restarts = 0; failures = 0; sync(next); return launch();
+    restarts = 0; failures = 0; sync(next);
+    if (retiring) {
+      state = 'starting';
+      let resolve;
+      const promise = new Promise(done => { resolve = done; });
+      waitingStart = { generation, promise, resolve };
+      return promise;
+    }
+    return launch();
   }, sync, stop() {
     state = 'stopped'; ++generation;
     clearTimeout(restartTimer); restartTimer = null;
-    const old = child; child = null;
-    if (old) { try { old.disconnect(); } catch {} old.kill(); }
+    // Cancellation settles queued callers without granting them a new child.
+    if (waitingStart) { waitingStart.resolve(); waitingStart = null; }
+    const old = child;
+    if (old && !retiring) {
+      // Invalidate messages immediately, but retain process ownership until exit.
+      retiring = true;
+      try { old.disconnect(); } catch {} old.kill();
+    }
   }, status() { return { state, restarts, pending: pending.size }; } };
 }

@@ -134,3 +134,52 @@ test('disconnected endpoint must exit before a replacement child is created',asy
   f.children[0].emit('exit',1,null);t.mock.timers.tick(100);await new Promise(setImmediate);
   assert.equal(f.children.length,2);f.manager.stop();
 });
+
+test('rapid stop/start waits for retiring child exit and preserves late accepted checkpoint',async()=>{
+  let resolveAdmission;let calls=0;
+  const f=endpointFixture(()=>{calls++;return new Promise(resolve=>{resolveAdmission=resolve;});});
+  await f.manager.start([task()]);const old=f.children[0];old.emit('message',trigger());
+  await new Promise(setImmediate);
+  f.manager.stop();let started=false;
+  const next=f.manager.start([task()]).then(()=>{started=true;});
+  await new Promise(setImmediate);
+  assert.equal(f.children.length,1,'A signalled child is still owned until exit');assert.equal(started,false);
+  old.emit('message',trigger());resolveAdmission({id:'admitted-during-retirement'});await new Promise(setImmediate);
+  assert.equal(calls,1,'Retiring endpoint cannot admit new requests');
+  old.emit('exit',0,null);await next;
+  assert.equal(f.children.length,2);assert.equal(started,true);
+  const config=f.children[1].messages.find(m=>m.type==='replace-config');
+  assert.equal(config.tasks[0].checkpoint.runId,'admitted-during-retirement');f.manager.stop();
+});
+test('stop/start/stop cancels queued launch and later start still waits for same retirement',async()=>{
+  const f=endpointFixture(async()=>({id:'run'}));await f.manager.start([task()]);const old=f.children[0];
+  f.manager.stop();const cancelled=f.manager.start([task()]);f.manager.stop();
+  await new Promise(setImmediate);
+  assert.equal(f.children.length,1,'Cancelled start cannot fork before old exit');
+  old.emit('exit',0,null);await cancelled;await new Promise(setImmediate);
+  assert.equal(f.children.length,1,'Retired exit cannot revive cancelled start');assert.equal(f.manager.status().state,'stopped');
+  await f.manager.start([task()]);assert.equal(f.children.length,2);f.manager.stop();
+});
+test('multiple starts during retirement coalesce and use latest configuration',async()=>{
+  const f=endpointFixture(async()=>({id:'run'}));await f.manager.start([task()]);const old=f.children[0];
+  f.manager.stop();const first=f.manager.start([task('task-a',2)]),second=f.manager.start([task('task-b',3)]);
+  await new Promise(setImmediate);assert.equal(f.children.length,1);
+  old.emit('exit',0,null);await Promise.all([first,second]);assert.equal(f.children.length,2);
+  const config=f.children[1].messages.find(m=>m.type==='replace-config');
+  assert.deepEqual(config.tasks.map(t=>[t.id,t.scheduleRevision]),[['task-b',3]]);f.manager.stop();
+});
+
+test('stop/start/stop/start before first ready honours only the latest start after exit',async()=>{
+  const f=endpointFixture(async()=>({id:'run'}));
+  const original=f.manager.start([task()]);const old=f.children[0];
+  f.manager.stop();let cancelledSettled=false;
+  const cancelled=f.manager.start([task('cancelled')]).then(()=>{cancelledSettled=true;});
+  f.manager.stop();let latestSettled=false;
+  const latest=f.manager.start([task('latest')]).then(()=>{latestSettled=true;});
+  await new Promise(setImmediate);
+  assert.equal(cancelledSettled,true);assert.equal(latestSettled,false);assert.equal(f.children.length,1);
+  old.emit('exit',0,null);await Promise.all([original,cancelled,latest]);
+  assert.equal(f.children.length,2);
+  const config=f.children[1].messages.find(m=>m.type==='replace-config');
+  assert.deepEqual(config.tasks.map(t=>t.id),['latest']);assert.equal(f.manager.status().state,'running');f.manager.stop();
+});

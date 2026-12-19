@@ -467,3 +467,30 @@ test('real child IPC backpressure reports occurrence identity and exits without 
   assert.equal(error.taskId,'pressure-task');assert.equal(error.scheduleRevision,3);
   assert.ok(Number.isFinite(Date.parse(error.occurrence.scheduledAt)));
 });
+
+test('rapid stop/start keeps a real retiring fork owned until its actual exit',{timeout:7000},async t=>{
+  const {createSchedulerProcess}=await import('./proxmox-backup-scheduler.mjs');
+  const {fork}=await import('node:child_process');
+  const children=[];let live=0,maxLive=0,release;
+  const scheduler=createSchedulerProcess({onTrigger:async()=>({id:'unused'}),spawn:(file,args,options)=>{
+    const child=fork(file,args,options),kill=child.kill.bind(child),disconnect=child.disconnect.bind(child);
+    live++;maxLive=Math.max(maxLive,live);child.once('exit',()=>{live--;});
+    children.push({child,kill});
+    if(children.length===1){
+      // Hold only the test's termination delivery; the actual fork/IPC stay live.
+      child.disconnect=()=>{};child.kill=()=>true;
+      release=()=>{disconnect();kill('SIGTERM');};
+    }
+    return child;
+  }});
+  t.after(async()=>{scheduler.stop();await Promise.all(children.map(({child,kill})=>{
+    if(child.exitCode!==null||child.signalCode!==null)return;
+    return new Promise(resolve=>{child.once('exit',resolve);kill('SIGKILL');});
+  }));});
+  await scheduler.start([]);scheduler.stop();let restarted=false;
+  const next=scheduler.start([]).then(()=>{restarted=true;});
+  await new Promise(setImmediate);
+  assert.equal(children.length,1,'Real retiring fork must block a replacement');assert.equal(restarted,false);
+  release();await bounded(next,'Queued restart did not finish after actual exit.');
+  assert.equal(children.length,2);assert.equal(maxLive,1);
+});
