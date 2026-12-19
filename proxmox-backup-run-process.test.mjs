@@ -291,3 +291,11 @@ for(const fault of ['proof-unlink','last-directory-sync'])test('same_manager_ret
   await next.ready;await next.terminate('test');await until(async()=>(await readdir(directory)).length===0);
  }finally{t.mock.restoreAll();syncBuiltinESMExports();await cleanup(s);}
 });
+test('launch_pre_spawn_failure_marks_proven_absence_but_lease_collision_does_not',linux,async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'pb-launch-proof-'));const {createRunProcessManager}=await import('./proxmox-backup-run-process.mjs');
+ const manager=createRunProcessManager({stateDir:dir,getRuntime:async()=>{throw new Error('synthetic runtime failure');}});
+ try{await assert.rejects(manager.launch({runId:'fresh'}),error=>error.exited===true);
+ await writeFile(join(dir,'runs','collision.json'),JSON.stringify({runId:'collision'}),{mode:0o600});
+ await assert.rejects(manager.launch({runId:'collision'}),error=>error.exited!==true);
+ }finally{await manager.close();await rm(dir,{recursive:true,force:true});}
+});

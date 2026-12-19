@@ -175,6 +175,12 @@ export function createRunProcessManager({stateDir,workerPath=defaultWorker,spawn
     else{try{await unlink(leasePath(plan.runId));await syncDirectory();if(ownsProof)await unlink(proofPath(plan.runId));await syncDirectory();}catch{ /* Preserve any remaining reservation metadata. */ }}
    }
    if(!ownsLease||!child||proof)active.delete(plan.runId);
+   // Exclusive lease ownership is required: collisions can represent an
+   // existing live owner even when this invocation never spawned a child.
+   if(ownsLease&&!child)error.exited=true;
+   else if(ownsLease&&proof&&lease){
+    try{if((await readFile(join(directory,`${plan.runId}.reaped`),'utf8'))==='reaped\n'){await waitAbsent(lease);error.exited=true;}}catch{ /* Keep uncertainty private and retain the executor claim. */ }
+   }
    reserved.reject(error);throw error;
   }finally{await proofFile?.close();}
  }

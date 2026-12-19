@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {executionKey,fail,validateStoredRun} from './proxmox-backup-model.mjs';
+import {RUN_DETAILS} from './proxmox-backup-errors.mjs';
 import {writeRun} from './proxmox-backup-schema.mjs';
 
 const terminal=new Set(['succeeded','failed','interrupted','skipped','cancelled','timed_out','expired']);
@@ -38,8 +39,12 @@ export function createRunStore({db,access,transaction,taskRow,targetRow,taskVers
    admitRun:(request,options)=>access(()=>transaction(()=>{
     if(!request||!options||!['manual','schedule'].includes(request.trigger))fail('invalid_run');
     let task=taskRow(request.taskId);const target=targetRow(task.targetId);
-    const nowMs=time(options.now),end=time(options.deadlineAt);const scheduled=request.trigger==='schedule',o=request.occurrence;
-    if(request.triggeredByUid!==null&&!uid(request.triggeredByUid)||!uid(options.executionUid))fail('invalid_run');
+    const failure=options.failureDetail;if(failure!==undefined&&!RUN_DETAILS.has(failure))fail('invalid_run');
+    const nowMs=time(options.now),end=time(options.deadlineAt);
+    const requestedAt=options.requestedAt??options.now;time(requestedAt);
+    if(options.expired!==undefined&&typeof options.expired!=='boolean')fail('invalid_run');
+    const expired=end<=nowMs||options.expired===true;const scheduled=request.trigger==='schedule',o=request.occurrence;
+    if(request.triggeredByUid!==null&&!uid(request.triggeredByUid)||!uid(options.executionUid)&&!(failure&&options.executionUid===null))fail('invalid_run');
     let triggerKey=null;
     if(scheduled){
      if(!o||time(o.nextScheduledAt)<=time(o.scheduledAt)||!Number.isFinite(time(o.triggeredAt))||typeof o.localKey!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?$/.test(o.localKey)||typeof o.triggerKey!=='string'||!o.triggerKey||o.triggerKey.length>800||/[\x00-\x1f\x7f]/.test(o.triggerKey))fail('invalid_run');
@@ -47,24 +52,24 @@ export function createRunStore({db,access,transaction,taskRow,targetRow,taskVers
      const duplicate=db().prepare('SELECT body FROM runs WHERE trigger_key=? AND task_id=?').get(triggerKey,task.id);
      if(duplicate)return {run:JSON.parse(duplicate.body),duplicate:true,stopRunIds:[]};
     }else if(request.occurrence!==undefined)fail('invalid_run');
-    taskVersion(task,request.expectedRevision);
+    if(!scheduled)taskVersion(task,request.expectedRevision);
     if(options.configurationKey!==executionKey(task,target))fail('task_changed',409);
     if(task.executionUid!==null&&task.executionUid!==options.executionUid)fail('execution_uid_changed',409);
     if(scheduled){
      if(task.type!=='backup'||!task.schedule?.enabled)fail('schedule_disabled',409);
      if(request.scheduleRevision!==task.scheduleRevision)fail('task_changed',409);
-     if(task.executionUid===null)fail('authorization_required',409);
+     if(task.executionUid===null&&!failure)fail('authorization_required',409);
      const checkpoint=task.scheduleCheckpoint;
      if(checkpoint?.scheduleRevision===task.scheduleRevision&&(o.localKey<=checkpoint.localKey||time(o.scheduledAt)<=time(checkpoint.scheduledAt)))fail('schedule_missed',409);
     }
     // An already exhausted request cannot bind identity or replace existing work.
-    if(end>nowMs&&task.executionUid===null){
+    if(!expired&&task.executionUid===null&&!(scheduled&&failure)){
      if(scheduled||!uid(request.triggeredByUid)||request.triggeredByUid!==options.executionUid)fail('authorization_required',409);
      task=bind(task,request.triggeredByUid);
     }
     const seq=db().prepare("UPDATE metadata SET value=value+1 WHERE key='run_sequence' RETURNING value").get().value;
-    const run={id:randomUUID(),taskId:task.id,kind:task.type,trigger:request.trigger,state:end<=nowMs?'expired':'queued',requestSeq:seq,triggerKey,triggeredByUid:request.triggeredByUid,executionUid:task.executionUid,
-     requestedAt:options.now,scheduledAt:scheduled?o.scheduledAt:null,triggeredAt:scheduled?o.triggeredAt:null,nextScheduledAt:scheduled?o.nextScheduledAt:null,deadlineAt:options.deadlineAt,startedAt:null,finishedAt:end<=nowMs?options.now:null,configurationKey:executionKey(task,target),previousRunId:null,recordOrigin:'native'};
+    const run={id:randomUUID(),taskId:task.id,kind:task.type,trigger:request.trigger,state:expired?'expired':failure?'failed':'queued',requestSeq:seq,triggerKey,triggeredByUid:request.triggeredByUid,executionUid:task.executionUid,
+     requestedAt,scheduledAt:scheduled?o.scheduledAt:null,triggeredAt:scheduled?o.triggeredAt:null,nextScheduledAt:scheduled?o.nextScheduledAt:null,deadlineAt:options.deadlineAt,startedAt:null,finishedAt:expired||failure?options.now:null,...(failure&&!expired?{detail:failure}:{}),configurationKey:executionKey(task,target),previousRunId:null,recordOrigin:'native'};
     const stopRunIds=[];
     if(run.state==='queued'){
      const existing=db().prepare("SELECT body FROM runs WHERE task_id=? AND state IN ('queued','running','stopping') ORDER BY request_seq").all(task.id).map(row=>JSON.parse(row.body));

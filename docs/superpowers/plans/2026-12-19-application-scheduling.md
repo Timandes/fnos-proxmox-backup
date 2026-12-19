@@ -195,9 +195,9 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 ## Task 7：统一执行器、整次预算与仅定时并发
 
-**Files:** Create `proxmox-backup-executor.mjs`, `proxmox-backup-executor.test.mjs`, `test-fixtures/executor.mjs`; Modify `proxmox-backup-errors.mjs`, `proxmox-backup-errors.test.mjs`。
+**Files:** Create `proxmox-backup-executor.mjs`, `proxmox-backup-executor.test.mjs`, `test-fixtures/executor.mjs`; Modify `proxmox-backup-errors.mjs`, `proxmox-backup-errors.test.mjs`；允许 `proxmox-backup-store.mjs` / `.test.mjs`、`proxmox-backup-run-store.mjs` / `.test.mjs` 的最小失败受理与 native 恢复延迟，以及 `proxmox-backup-run-process.mjs` / `.test.mjs` 的私有 launch 错误退出证明标记。
 
-**Interfaces:** Consumes Tasks 1、4–6；Produces `createExecutor({store,cronAdapter,processes,shares,clock,monotonicNow})`，方法 `submit(request):Promise<Run>`、`configurationChanged({taskId?,targetId?}):Promise<void>`、`scheduleDisabled(taskId):Promise<void>`、`settingsChanged():Promise<void>`、`recover():Promise<void>`、`stop():Promise<void>`。submit 只等待受理事务和必要版本/身份校验，绝不等待 predecessor.exited 或本次 result；后台完成后再 settleRun。未绑定的无人值守请求失败本次并保留计划。
+**Interfaces:** Consumes Tasks 1、4–6；Produces `createExecutor({store,cronAdapter,processes,shares,clock,monotonicNow})`，方法 `submit(request):Promise<Run>`、`configurationChanged({taskId?,targetId?}):Promise<void>`、`scheduleDisabled(taskId):Promise<void>`、`settingsChanged():Promise<void>`、`recover():Promise<void>`、`stop():Promise<void>`。submit 只等待受理事务和必要版本/身份校验，绝不等待 predecessor.exited 或本次 result；后台完成后再 settleRun。未绑定的无人值守请求失败本次并保留计划。 admitRun 的可信 options 可带 failureDetail（严格非秘密白名单），只形成 failed 终态且不触发 overlap；仅该路径允许未知 executionUid=null，序列/checkpoint/幂等/版本仍原子处理。有效首次 manual 即使预检失败也固定可信发起者，非法/过期请求不绑定。resolveTask 的可信 allowMissingCredential 选项只供失败受理取得 secret:null，不生成可执行计划。createStateStore({deferNativeRecovery:true}) 延迟 native 活动记录恢复，executor 唯一惰性 recover Promise 先确认全部 OS exited，再调用 store.recoverNativeRuns()；submit 等同一恢复结果，cleanupPending 不阻塞已确认退出。Task9 生产必须显式启用该选项并在就绪前 await。launch 错误的私有 error.exited=true 仅表示该 Run 明确无已释放子进程/既有活动 owner 或整组已证明退出；碰撞与无证明错误不能标安全退出，保持 stopping/锁/额度。
 
 - [ ] **Step 1: 写失败测试。** `manual_bypasses_two_scheduled_slots` 断言两个定时 running 加一个不同 Task 手动 running，总进程 3、定时计数 2；`queue_time_reduces_launch_budget` 用 S=0、N=600000、U=1800000、等待120000，launch.remainingMs=480000；`replace_kills_now_then_waits_for_capacity` 占满定时额度且旧项为手动，立即调用 terminate，确认退出后新项仍 queued，submit 不等待名额。
 
@@ -209,12 +209,12 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   ```
 - [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-executor.test.mjs`；使用可控 clock/monotonic 和进程 Handle fixture，新增行为 FAIL，不用真实睡眠跑 30 分钟。
 - [ ] **Step 3: 实现执行器。** deadline 取 S+min(U,N-S)，手动未启用计划取接收时刻+U，有计划按包含请求时刻的实际间隔取 min(U,I) 的持续时长，不截到下一自动时刻。接收时立截止、等待项也装超时监控；启动后以同一剩余预算覆盖整链，替换先停旧项后按自身 trigger 重新领取。定时只按 requestSeq FIFO，手动不设新全局额度；同一真实备份组/恢复目的地冲突使用有明确资源键的短时领取，返回 operation_busy，不变成全局串行锁。
-- [ ] **Step 4: 跑预算及竞态测试。** `clock_rollback_does_not_extend_budget` 采用 UTC 剩余与 monotonic 剩余的较小值；超过 Node 单次 timer 上限时分段装剩余计时，不能改成产品超时上限。覆盖 `expired_before_start_does_not_kill_predecessor`、`skip_keeps_old_run`、`complete_vs_timeout_has_one_terminal_result`、`stop_failure_holds_lock_and_quota`、`limit_2_to_1_keeps_running`、`manual_crosses_next_slot_then_uses_overlap_policy`、`disable_cancels_only_unstarted_scheduled`、`different_tasks_do_not_share_global_busy`，Step 2 命令 PASS。
+- [ ] **Step 4: 跑预算及竞态测试。** `clock_rollback_does_not_extend_budget` 采用 UTC 剩余与 monotonic 剩余的较小值；超过 Node 单次 timer 上限时分段装剩余计时，不能改成产品超时上限。补充缺 UID/凭据失败原子记录、不触替换、首次 manual 失败仍固定可信身份、冷启动未确认退出不终结 DB native 状态，以及 launch 安全错误与无证明错误两种锁/额度行为。覆盖 `expired_before_start_does_not_kill_predecessor`、`skip_keeps_old_run`、`complete_vs_timeout_has_one_terminal_result`、`stop_failure_holds_lock_and_quota`、`limit_2_to_1_keeps_running`、`manual_crosses_next_slot_then_uses_overlap_policy`、`disable_cancels_only_unstarted_scheduled`、`different_tasks_do_not_share_global_busy`，Step 2 命令 PASS。
 - [ ] **Step 5: 提交。** `git commit -m "feat: separate run execution from scheduled concurrency"`。
 
 ## Task 8：独立 node-cron 调度进程与热更新
 
-**Files:** Create `proxmox-backup-scheduler.mjs`, `proxmox-backup-scheduler-process.mjs`, `proxmox-backup-scheduler.test.mjs`; Modify `proxmox-backup-scheduler-integration.test.mjs`。
+**Files:** Create `proxmox-backup-scheduler.mjs`, `proxmox-backup-scheduler-process.mjs`, `proxmox-backup-scheduler.test.mjs`; Modify `proxmox-backup-scheduler-integration.test.mjs`；Modify `proxmox-backup-cron-adapter.mjs` / `.test.mjs`，在唯一框架注册路径核验并显式设置本任务要求的 delay/overlap/missed-tolerance 选项。
 
 **Interfaces:** Consumes Task 1 adapter、Task 7 submit；Produces `createSchedulerProcess({onTrigger,onError,spawn}):{start(tasks),sync(tasks),stop(),status()}`，tasks 仅含 id/type/schedule/scheduleRevision/execution.timeoutSeconds/checkpoint；消息为 `replace-config`、`trigger`（ExecutionRequest）、`accepted`（triggerKey/runId 或明确拒绝）。接收侧确认来自它实际创建的 IPC 端点，不暴露 HTTP 自动执行入口。
 

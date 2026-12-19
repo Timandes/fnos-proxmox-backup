@@ -181,3 +181,35 @@ test('automatic_terminal_pruning_does_not_replay_scheduled_checkpoint',async t=>
  await assert.rejects(f.admit(task,{...req,occurrence:occurrence()},{now:'2030-01-01T00:32:00.000Z'}),{code:'schedule_missed'});
  const duplicate=await f.admit(task,{...req,occurrence:occurrence(1)},{now:'2030-01-01T00:32:00.000Z'});assert.equal(duplicate.duplicate,true);assert.equal(duplicate.run.id,second.run.id);
 });
+test('trusted_failure_admission_is_terminal_and_never_replaces',async t=>{
+ const f=await fixture(t,{policy:'replace'}),a=await f.task();const old=await f.admit(a);await f.store.claimRun(old.run.id,{now});
+ const failure=await f.admit(a,{}, {failureDetail:'credential_missing'});
+ assert.equal(failure.run.state,'failed');assert.equal(failure.run.startedAt,null);assert.deepEqual(failure.stopRunIds,[]);assert.equal((await f.store.getRun(a.id,old.run.id)).state,'running');
+ await assert.rejects(f.admit(a,{}, {failureDetail:'secret=bad'}),{code:'invalid_run'});
+});
+test('failed_first_manual_acceptance_binds_uid_but_stale_or_expired_does_not',async t=>{
+ const f=await fixture(t,{uid:null}),a=await f.task();await assert.rejects(f.admit(a,{expectedRevision:'stale'},{failureDetail:'credential_missing'}),{code:'task_changed'});
+ assert.equal((await f.store.resolveTask(a.id,{canonical:true})).task.executionUid,null);
+ const expired=await f.admit(a,{}, {deadlineAt:now,failureDetail:'credential_missing'});assert.equal(expired.run.state,'expired');assert.equal((await f.store.resolveTask(a.id,{canonical:true})).task.executionUid,null);
+ const r=await f.admit(a,{}, {failureDetail:'credential_missing'});assert.equal(r.run.state,'failed');assert.equal(r.run.executionUid,7);assert.equal((await f.store.resolveTask(a.id,{canonical:true})).task.executionUid,7);
+});
+test('deferred_native_recovery_keeps_claim_until_explicit_os_confirmation',async t=>{
+ const f=await fixture(t);const a=await f.task(),r=await f.admit(a);await f.store.claimRun(r.run.id,{now});await f.store.close();
+ const store=createStateStore({stateDir:f.stateDir,deferNativeRecovery:true});t.after(()=>store.close());
+ assert.equal((await store.getRun(a.id,r.run.id)).state,'running');await store.recoverNativeRuns();assert.equal((await store.getRun(a.id,r.run.id)).state,'interrupted');
+});
+test('missing_unattended_uid_gets_real_failed_receipt_and_checkpoint_without_binding',async t=>{
+ const f=await fixture(t),original=await f.task(),a=await f.store.saveSchedule(original.id,schedule);const {DatabaseSync}=await import('node:sqlite');const db=new DatabaseSync(join(f.stateDir,'workflow.sqlite'));db.prepare('UPDATE tasks SET execution_uid=NULL WHERE id=?').run(a.id);db.close();
+ const request={trigger:'schedule',triggeredByUid:null,scheduleRevision:a.scheduleRevision,occurrence:occurrence()};
+ const r=await f.admit(a,request,{executionUid:null,failureDetail:'authorization_required'});assert.equal(r.run.state,'failed');assert.equal(r.run.executionUid,null);assert.ok(r.run.requestSeq>0);assert.deepEqual(r.stopRunIds,[]);
+ const duplicate=await f.admit(a,request,{executionUid:null,failureDetail:'authorization_required'});assert.equal(duplicate.duplicate,true);assert.equal(duplicate.run.id,r.run.id);const current=(await f.store.resolveTask(a.id,{canonical:true})).task;assert.equal(current.schedule.enabled,true);assert.equal(current.executionUid,null);assert.equal(current.scheduleCheckpoint.runId,r.run.id);
+});
+test('missing_credential_can_be_resolved_only_for_trusted_failure_admission',async t=>{
+ const f=await fixture(t,{uid:null}),a=await f.task();const {DatabaseSync}=await import('node:sqlite');const db=new DatabaseSync(join(f.stateDir,'workflow.sqlite'));db.prepare('UPDATE targets SET secret=NULL WHERE id=?').run(f.target.id);db.close();await assert.rejects(f.store.resolveTask(a.id,{canonical:true}),{code:'credential_missing'});const resolved=await f.store.resolveTask(a.id,{canonical:true,allowMissingCredential:true});assert.equal(resolved.secret,null);
+ const r=await f.store.admitRun({taskId:a.id,trigger:'manual',triggeredByUid:0,expectedRevision:a.expectedRevision},{now,deadlineAt,executionUid:0,configurationKey:resolved.configurationKey,failureDetail:'credential_missing'});assert.equal(r.run.state,'failed');assert.equal(r.run.executionUid,0);
+});
+test('trusted_monotonic_expiry_is_one_way_and_preserves_receipt_facts',async t=>{
+ const f=await fixture(t,{uid:null}),a=await f.task();await assert.rejects(f.admit(a,{}, {expired:'true'}),{code:'invalid_run'});
+ const forced=await f.admit(a,{}, {expired:true,requestedAt:'2029-12-31T23:59:00.000Z'});assert.equal(forced.run.state,'expired');assert.equal(forced.run.executionUid,null);assert.equal(forced.run.requestedAt,'2029-12-31T23:59:00.000Z');assert.equal(forced.run.deadlineAt,deadlineAt);
+ const natural=await f.admit(a,{}, {expired:false,deadlineAt:now});assert.equal(natural.run.state,'expired');assert.equal((await f.store.resolveTask(a.id,{canonical:true})).task.executionUid,null);
+});

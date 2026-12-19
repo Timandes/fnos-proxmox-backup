@@ -13,7 +13,7 @@ import {schema,writeRun} from './proxmox-backup-schema.mjs';
 import {upgradeStore,insertTask,normalizeLegacyTask,recoverRun,checkIntegrity} from './proxmox-backup-store-upgrade.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
 
-export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
+export function createStateStore({stateDir,clock=Date.now,historyLimit=500,deferNativeRecovery=false}={}){
   let database,initializing,directoryHandle,directoryIdentity,closed=false;
   const diskFile=typeof stateDir==='string'?join(stateDir,'workflow.sqlite'):undefined;
   let file,fileIdentity;
@@ -112,6 +112,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
         await directoryHandle.sync();database.prepare("UPDATE metadata SET value=0 WHERE key='migration_pending'").run();
       }
       transaction(()=>{for(const row of database.prepare("SELECT body,record_origin FROM runs WHERE state IN ('running','stopping','queued')").all()){
+        if(deferNativeRecovery&&row.record_origin==='native')continue;
         const r=recoverRun(JSON.parse(row.body),clock);writeRun(database,validateStoredRun(r,{taskType:taskRow(r.taskId).type,legacy:row.record_origin==='legacy'}));
       }});
       for(const row of database.prepare('SELECT id FROM tasks').all()){const t=taskRow(row.id);if(t.schedule?.enabled)legacyNext.set(t.id,nextOccurrence(t.schedule,clock()));}
@@ -126,6 +127,8 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
   return {
     ...runStore.methods,
     init,
+    // Trusted caller must prove OS recovery before releasing native claims.
+    recoverNativeRuns:()=>access(()=>transaction(()=>{for(const row of database.prepare("SELECT body FROM runs WHERE record_origin='native' AND state IN ('running','stopping','queued')").all()){const r=recoverRun(JSON.parse(row.body),clock);writeRun(database,validateStoredRun(r,{taskType:taskRow(r.taskId).type}));}return null;})),
     async close(){if(closed)return;closed=true;try{await initializing;}catch{}database?.close();database=undefined;await directoryHandle?.close();directoryHandle=undefined;},
     listTargets:()=>access(()=>database.prepare('SELECT id FROM targets ORDER BY rowid').all().map(r=>publicTarget(targetRow(r.id)))),
     createTarget:body=>access(()=>transaction(()=>{if(database.prepare('SELECT count(*) AS n FROM targets').get().n>=1000)fail('size_limit',413);const t={id:randomUUID(),...validateTarget(body),revision:1,executionRevision:1};putTarget(t);return publicTarget(t);})),
@@ -148,7 +151,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
       database.prepare('UPDATE tasks SET name=?,config=?,target_id=?,execution=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(t.name,JSON.stringify(config),t.targetId,JSON.stringify(t.execution),changed?1:0,id);
       if(changed)runStore.cancelQueuedSync({taskId:id});
       return publicTask(taskRow(id));})),
-    resolveTask:(id,options)=>access(()=>{const t=taskRow(id),a=targetRow(t.targetId,true);if(typeof a.secret!=='string')fail('credential_missing',409);return {task:publicTask(t,options),target:publicTarget(a),secret:a.secret,configurationKey:executionKey(t,a)};}),
+    resolveTask:(id,options)=>access(()=>{const t=taskRow(id),a=targetRow(t.targetId,true);if(typeof a.secret!=='string'&&!options?.allowMissingCredential)fail('credential_missing',409);return {task:publicTask(t,options),target:publicTarget(a),secret:a.secret??null,configurationKey:executionKey(t,a)};}),
     deleteTask:(id,revision)=>access(()=>transaction(()=>{const t=taskRow(id);taskVersion(t,revision);if(runRows(id).some(r=>['queued','running','stopping'].includes(r.state)))fail('operation_busy',409);database.prepare('DELETE FROM tasks WHERE id=?').run(id);return {deleted:true};})),
     listRuns:id=>access(()=>{taskRow(id);return runRows(id);}),
     upsertRun:run=>access(()=>transaction(()=>putRun(run))),
