@@ -75,10 +75,12 @@ function failure(code) {
   return Object.assign(new Error(workflowMessage(safeCode)), {code:safeCode});
 }
 
-let csrfToken='';
+let csrfToken='',statusSequence=0;
 export async function workflowRequest(path, {method = 'GET', body, secure = false} = {}, transport = fetch) {
   if (method !== 'GET' && !secure) throw failure('secure_context_required');
-  if(path==='status'&&method==='GET')csrfToken='';
+  const statusRequest=path==='status'&&method==='GET';
+  const statusVersion=statusRequest?++statusSequence:0;
+  const currentStatus=()=>statusRequest&&statusVersion===statusSequence;
   let response;
   let result;
   try {
@@ -89,10 +91,11 @@ export async function workflowRequest(path, {method = 'GET', body, secure = fals
     });
     result = await response.json();
   } catch {
+    if(currentStatus())csrfToken='';
     throw failure('transport_failed');
   }
-  if (!response.ok) throw failure(result?.error??result?.detail??result?.state);
-  if(path==='status'&&method==='GET'){const token=response.headers?.get('X-PB-CSRF');csrfToken=typeof token==='string'&&/^[a-f0-9]{64}$/.test(token)?token:'';}
+  if (!response.ok){if(currentStatus())csrfToken='';throw failure(result?.error??result?.detail??result?.state);}
+  if(currentStatus()){const token=response.headers?.get('X-PB-CSRF');csrfToken=typeof token==='string'&&/^[a-f0-9]{64}$/.test(token)?token:'';}
   return result;
 }
 

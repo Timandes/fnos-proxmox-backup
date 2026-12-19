@@ -35,8 +35,9 @@ for PB_MODULE in cron-adapter cli query run-process workflow; do
   PB_TESTS+=("$PB_TEST")
 done
 (cd "$PB_SERVER" && node --test "${PB_TESTS[@]}")
+node "$PB_ROOT/scripts/check-proxmox-backup-scheduling.mjs" "$PB_SERVER"
 if [[ "${PB_PACKAGE_ONLY:-0}" == 1 ]]; then
-  echo 'Package runtime PASS; browser NOT VALIDATED (Task 12 must update legacy browser acceptance).'
+  echo 'Package runtime PASS; browser explicitly NOT VALIDATED.'
   exit 0
 fi
 [[ -n "${PB_PLAYWRIGHT_MODULE:-}" ]] || { echo "Set PB_PLAYWRIGHT_MODULE to the locked isolated Playwright module." >&2; exit 1; }

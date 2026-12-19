@@ -96,7 +96,7 @@ test('poll refresh preserves Target draft and submits opening revision',async t=
 test('execution save submits public backup input without server-owned group or UID',async t=>{
  const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');const posts=[];
  mockAPI(t,[{...base,config:{...base.config,backupId:'gui-a',archive:'data.pxar'}}],[],posts);
- const dom=await mount(BackupApp,{secure:true,embedded:false});try{await dom.click(button(dom.container,'执行设置'));await dom.submit(dom.container.querySelector('form'));assert.deepEqual(posts[0].body.config,{shareId:'source',source:'folder'});assert.deepEqual(posts[0].body.execution,{timeoutSeconds:1800,overlapPolicy:'skip'});assert(!Object.hasOwn(posts[0].body,'executionUid'));}finally{await dom.close();}
+ const dom=await mount(BackupApp,{secure:true,embedded:false});try{await dom.click(button(dom.container,'执行设置'));await dom.submit(dom.container.querySelector('form'));assert.deepEqual(posts[0].body.config,{shareId:'source',source:'folder'});assert.deepEqual(posts[0].body.execution,{timeoutSeconds:1800,overlapPolicy:'skip'});assert(!Object.hasOwn(posts[0].body,'executionUid'));assert(!Object.hasOwn(posts[0].body,'type'),'update rejects immutable type');}finally{await dom.close();}
 });
 test('typed task wizard submits source or destination settings while preserving restore snapshot',async()=>{
  const {TaskWizard}=await vite.ssrLoadModule('/src/proxmox-backup-panels.jsx');
@@ -170,4 +170,12 @@ test('late save response from departed Task cannot reset the new Task draft',asy
  await dom.submit(dom.container.querySelector('form'));await dom.flush(()=>update({...base,id:'b',name:'Backup B'}));await dom.change(dom.container.querySelector('[name="timeZone"]'),'America/New_York');
  await dom.flush(()=>release());assert.equal(dom.container.querySelector('[name="timeZone"]').value,'America/New_York');assert.equal(refreshes,0,'departed editing session must not refresh the new Task');
  }finally{release();await dom.close();}
+});
+
+test('backup and restore editing submit only the public update keys',async t=>{
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');
+ for(const task of [base,{...base,type:'restore',config:{snapshot:'host/old/2030-01-01T00:00:00Z',archive:'data.pxar',destinationShareId:'dest',destination:'restored'}}]){
+ const posts=[];mockAPI(t,[task],[],posts);const dom=await mount(BackupApp,{secure:true,embedded:false});
+ try{await dom.click(button(dom.container,'编辑任务'));for(let i=0;i<3;i++)await dom.submit(dom.container.querySelector('form'));assert.deepEqual(Object.keys(posts[0].body).sort(),['config','expectedRevision','name','targetId']);assert.deepEqual(posts[0].body.config,task.config);}finally{await dom.close();t.mock.restoreAll();}
+ }
 });

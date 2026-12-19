@@ -1,4 +1,4 @@
--- SQLite v2 空库结构草稿：供评审及内存校验，非生产迁移脚本。
+-- SQLite v2 参考空库结构：对应已实现 schema，非生产迁移脚本。
 -- 不可在既有 workflow.sqlite 上直接运行。
 -- JSON 语义、可信身份、授权、时间引擎和跨进程状态转换还须由统一执行层校验。
 PRAGMA foreign_keys = ON;
@@ -13,7 +13,7 @@ CREATE TABLE targets (
 );
 
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-INSERT INTO metadata VALUES ('migration_pending', 0);
+INSERT INTO metadata VALUES ('migration_pending', 1);
 INSERT INTO metadata VALUES ('scheduled_concurrency', 2);
 INSERT INTO metadata VALUES ('run_sequence', 0);
 

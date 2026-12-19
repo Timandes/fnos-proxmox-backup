@@ -14,6 +14,27 @@ test('status CSRF response header is reused only in memory and cleared on failed
  await workflowRequest('tasks',{method:'POST',secure:true,body:{}},transport);assert(!Object.hasOwn(sent.options.headers,'X-PB-CSRF'));
 });
 
+test('pending read-only status refresh preserves the last valid CSRF token for concurrent writes',async()=>{
+ const token='b'.repeat(64),replacement='c'.repeat(64);
+ const response=value=>({ok:true,headers:{get:()=>value},json:async()=>({})});
+ await workflowRequest('status',{},async()=>response(token));
+ let release;const pending=workflowRequest('status',{},()=>new Promise(resolve=>{release=resolve;}));
+ let sent;const write=async(url,options)=>{sent=options.headers['X-PB-CSRF'];return response(null);};
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,token);
+ release(response(replacement));await pending;
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,replacement);
+ let staleRelease;const stale=workflowRequest('status',{},()=>new Promise(resolve=>{staleRelease=resolve;}));
+ await workflowRequest('status',{},async()=>response(replacement));staleRelease(response(token));await stale;
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,replacement,'late status response must not replace newer token');
+ await assert.rejects(workflowRequest('status',{},async()=>{throw Error('synthetic transport');}),{code:'transport_failed'});
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,undefined,'failed status completion clears token');
+ let failOld;const obsolete=workflowRequest('status',{},()=>new Promise((resolve,reject)=>{failOld=reject;})).catch(error=>error);
+ await workflowRequest('status',{},async()=>response(replacement));failOld(Error('stale synthetic transport'));assert.equal((await obsolete).code,'transport_failed');
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,replacement,'old failed status must not clear a newer successful token');
+
+
+});
+
 test('single-operation credentials clear before transport and travel only in JSON POST body', async () => {
   const input = {value: 'synthetic-once-secret'};
   const form = {elements: {namedItem: name => name === 'secret' ? input : null}};

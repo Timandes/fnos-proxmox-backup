@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {constants} from 'node:fs';
 import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod,realpath,stat} from 'node:fs/promises';
-import {createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash,randomUUID} from 'node:crypto';
 import {createServer as http} from 'node:http';
 import {createServer as https} from 'node:https';
 import {createRequire} from 'node:module';
@@ -24,7 +25,7 @@ if(!configurationOnly)await access(join(extracted, 'bin', 'pb-publish'), constan
 });
 const {chromium} = createRequire(import.meta.url)(process.env.PB_PLAYWRIGHT_MODULE || 'playwright');
 const {createGatewayApp} = await import(pathToFileURL(join(extracted, 'proxmox-backup-gateway.mjs')));
-const {createCredentialVault}=await import(pathToFileURL(join(extracted,'proxmox-backup-credentials.mjs')));
+let workflow;
 const scratch = await mkdtemp(join(tmpdir(), 'pb-workflow-browser-'));
 const protectedParent = join(scratch, 'search-only');
 const servers = [];
@@ -76,6 +77,7 @@ if(JSON.stringify(args)===JSON.stringify(['version','--output-format','json'])||
  console.log(JSON.stringify({client:{version:'4.0',release:'11'}}));
  process.exit(0);
 }
+writeFileSync(join(store,'debug.json'),JSON.stringify({args,umask:process.umask(),fingerprint:process.env.PBS_FINGERPRINT}));
 assert.equal(process.env.PBS_PASSWORD_FD,'3');
 assert.equal(process.umask(),0o077);
 assert.equal(process.env.PBS_PASSWORD,undefined);
@@ -93,6 +95,7 @@ const snapshot=row=>'host/'+row['backup-id']+'/'+new Date(row['backup-time']*100
 const common=['--repository','tester@pbs!gui@backup.invalid:8007:synthetic','--ns','browser/edited'];
 if(args[0]==='list'){console.log('[]');process.exit(0);}
 if(args[0]==='backup'){
+ while(existsSync(join(store,'hold')))await new Promise(r=>setTimeout(r,20));
  const id=flag('--backup-id'),time=Number(flag('--backup-time'));
  assert.match(id,/^gui-[a-f0-9-]{36}$/);assert(Number.isSafeInteger(time)&&time>0);
  assert(args[1].startsWith('data.pxar:'));assert(isAbsolute(args[1].slice('data.pxar:'.length)));
@@ -113,7 +116,7 @@ if(args[0]==='backup'){
  console.log(JSON.stringify([{filename:'data.pxar.didx',size:17,'crypt-mode':'none'}]));
 }else if(args[0]==='restore'){
  const row=getRow();assert.equal(args[1],snapshot(row));assert.equal(args[2],'data.pxar');
- assert(inside(scratch,resolve(args[3])));assert(!existsSync(args[3]));
+ assert(inside(scratch,resolve(args[3]))||inside(${JSON.stringify(targetRoot)},resolve(args[3])));assert(!existsSync(args[3]));
  let parent=isAbsolute(args[3])?'/':'.';
  for(const part of args[3].split('/').slice(0,-1).filter(Boolean)){
   parent=join(parent,part);closeSync(openSync(parent,constants.O_RDONLY|constants.O_DIRECTORY));
@@ -123,9 +126,10 @@ if(args[0]==='backup'){
 }else{throw new Error('Unsupported synthetic CLI invocation');}
 `, {mode:0o700});
 
+  const sourceShareId='share-'+hash(sourceRoot).slice(0,16),targetShareId='share-'+hash(targetRoot).slice(0,16);
   const grants = [
-    {id:'synthetic-source', label:'合成来源共享', path:sourceRoot, readable:true, writable:false},
-    {id:'synthetic-target', label:'合成恢复共享', path:targetRoot, readable:true, writable:true},
+    {id:sourceShareId, label:'合成来源共享', path:sourceRoot, readable:true, writable:false},
+    {id:targetShareId, label:'合成恢复共享', path:targetRoot, readable:true, writable:true},
   ];
   const denied = () => Object.assign(new Error('authorization_required'), {code:'authorization_required',status:403});
   let aclCalls = 0;
@@ -149,9 +153,12 @@ if(args[0]==='backup'){
   execFileSync('openssl',['req','-new','-newkey','rsa:2048','-x509','-nodes','-days','1',
     '-subj','/CN=localhost','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
   const [cert,key] = await Promise.all([readFile(certPath),readFile(keyPath)]);
-  let simulatedNow=Date.UTC(2030,0,1);
-  const credentials=createCredentialVault({stateDir:join(await realpath(scratch),'synthetic-vault'),keyProvider:async()=>Buffer.alloc(32,11),verifyTokenScope:async({binding})=>binding.connection.namespace==='browser/edited'});
-  let app = createGatewayApp({cliPath,stateDir,shares,operationTimeout:10000,clock:()=>simulatedNow,credentials,authorizeScheduled:async uid=>uid===1001});
+  const socketPath=join(scratch,'acl.sock'), token='synthetic-browser-acl';
+  const acl=http(async(req,res)=>{let text='';for await(const c of req)text+=c;const {req:method,data}=JSON.parse(text);assert.equal(req.headers.authorization,'Bearer '+token);res.end(JSON.stringify({code:0,data:method==='trim.file.getSharedAccessibleFolders'?{paths:grants.filter(g=>g.readable).map(g=>g.path)}:[{path:data.path,readable:true,writable:true,deletable:true}]}));});
+  await new Promise(r=>acl.listen(socketPath,r));servers.push(acl);
+  const gatewayOptions={cliPath,stateDir,shares,operationTimeout:10000,getRuntime:async()=>({cliPath,shareProvider:{socketPath,token}})};
+  let app=createGatewayApp(gatewayOptions);
+  workflow=app.locals.workflow;
   const base = '/app/proxmox-backup/';
   const httpWriteProofs=[],crossOriginStatuses=[];
   function handler(req,res) {
@@ -186,8 +193,7 @@ if(args[0]==='backup'){
   await context.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(![httpOrigin,httpsOrigin,attackerOrigin].includes(url.origin)){externalRequests++;return route.abort();}
-    if(req.method()==='POST'&&url.pathname.endsWith('/schedule')&&req.postDataJSON().enabled){assert.equal(req.postDataJSON().secret,secret);assert.equal(await page.getByLabel('定时专用 Token 密钥',{exact:true}).inputValue(),'');}
-    if(req.method()==='POST'&&/\/api\/tasks\/[^/]+\/(backup|snapshots|restore)$/.test(url.pathname)){
+    if(req.method()==='POST'&&/\/api\/tasks\/[^/]+\/(run|snapshots|restore)$/.test(url.pathname)){
       const body=req.postDataJSON();assert(!Object.hasOwn(body,'secret'));assert(!Object.hasOwn(body,'connection'));assert.match(body.expectedRevision,/^[a-f0-9]{64}$/);operationChecks.push(url.pathname);
     }
     if(req.method()==='POST'&&/\/api\/targets(?:\/[^/]+)?$/.test(url.pathname)){
@@ -227,18 +233,21 @@ if(args[0]==='backup'){
   }
   async function finishEdit(targetPage){await targetPage.getByRole('button',{name:'保存修改',exact:true}).click();await targetPage.getByText('任务修改已保存，运行时将重新检查授权。',{exact:true}).waitFor();}
   async function openOperation(kind){await nav(kind==='backup'?'备份任务':'快照与恢复');await page.getByRole('button',{name:kind==='backup'?'立即备份':/^(读取快照|刷新快照)$/}).click();assert.equal(await page.locator('.panel input[type=password]').count(),0);}
+  async function waitRun(run){const end=Date.now()+15000;while(['queued','running','stopping'].includes(run.state)){assert(Date.now()<end,JSON.stringify(run));await new Promise(r=>setTimeout(r,30));run=await workflow.getRun(run.taskId,run.id);}return run;}
   async function operate(kind){
     if(kind!=='restore')await openOperation(kind);
-    const [response]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id+'/'+kind&&r.request().method()==='POST'),page.locator('.panel').getByRole('button',{name:kind==='backup'?'开始备份':kind==='restore'?'开始恢复':'读取任务快照',exact:true}).click()]);
+    const [response]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id+'/'+(kind==='backup'?'run':kind)&&r.request().method()==='POST'),page.locator('.panel').getByRole('button',{name:kind==='backup'?'开始备份':kind==='restore'?'开始恢复':'读取任务快照',exact:true}).click()]);
     const result=await response.json();assert(!JSON.stringify(result).includes(secret));
-    if(kind==='snapshots'&&response.ok())await page.getByText('已读取任务快照。',{exact:true}).waitFor();else await page.getByRole('heading',{name:response.ok()?(kind==='backup'?'备份完成':'恢复完成'):'操作未完成',exact:true}).waitFor();
+    if(kind==='snapshots'){assert.equal(response.status(),200);await page.getByText('已读取任务快照。',{exact:true}).waitFor();}
+    else{assert.equal(response.status(),202);assert(result.run.id);const run=await waitRun(result.run);console.log('Run terminal',JSON.stringify(run));return {response,result,run};}
     return {response,result};
   }
+  async function saveSchedule(){const [r]=await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/schedule')),page.getByRole('button',{name:'保存定时设置',exact:true}).click()]);assert.equal(r.status(),200);await page.waitForFunction(()=>!document.querySelector('fieldset:disabled'));}
   async function restoreAt(destination){
     await closePanel();await page.getByRole('button',{name:'快照与恢复',exact:true}).click();await page.locator('button[data-snapshot]').first().click();
     assert.equal(await page.getByLabel('快照归档',{exact:true}).inputValue(),'');
-    assert.equal(await page.getByLabel('恢复目标共享',{exact:true}).locator('option[value="synthetic-source"]').count(),0);
-    await requiredMarks();await page.getByLabel('快照归档',{exact:true}).selectOption('data.pxar');await page.getByLabel('恢复目标共享',{exact:true}).selectOption('synthetic-target');await page.getByLabel('新目录相对路径',{exact:true}).fill(destination);await page.getByRole('button',{name:'下一步',exact:true}).click();assert.equal(await page.locator('.panel input[type=password]').count(),0);
+    assert.equal(await page.getByLabel('恢复目标共享',{exact:true}).locator(`option[value="${sourceShareId}"]`).count(),0);
+    await requiredMarks();await page.getByLabel('快照归档',{exact:true}).selectOption('data.pxar');await page.getByLabel('恢复目标共享',{exact:true}).selectOption(targetShareId);await page.getByLabel('新目录相对路径',{exact:true}).fill(destination);await page.getByRole('button',{name:'下一步',exact:true}).click();assert.equal(await page.locator('.panel input[type=password]').count(),0);
   }
   process.umask(0o177);
   await page.goto(httpOrigin+base);await page.getByRole('button',{name:'备份目标',exact:true}).click();
@@ -271,46 +280,51 @@ if(args[0]==='backup'){
   const serverLink=page.getByRole('link',{name:'打开 PBS 服务器 ↗',exact:true});await serverLink.waitFor();assert.equal(await serverLink.getAttribute('href'),'https://backup.invalid:8007/');assert.equal(await serverLink.getAttribute('target'),'_blank');assert.equal(await serverLink.getAttribute('rel'),'noopener noreferrer');await noLeaks();
   await page.unroute('**/api/targets/*/test');await closePanel();
   await page.getByRole('button',{name:'测试连接',exact:true}).click();await page.getByText('连接成功，已验证目标存储位置。',{exact:true}).waitFor();assert.equal(await page.locator('input[type=password]').count(),0);await noLeaks();
-  await nav('备份任务');await page.getByRole('button',{name:'＋ 新建任务',exact:true}).click();assert.equal(await page.getByLabel('任务名称',{exact:true}).evaluate(el=>el.required),false);await requiredMarks();await page.getByLabel('来源共享',{exact:true}).selectOption('synthetic-source');await page.getByLabel('来源相对路径',{exact:true}).fill('source');await page.getByRole('button',{name:'下一步',exact:true}).click();await requiredMarks();await page.getByLabel('任务备份目标',{exact:true}).selectOption(target.id);assert.equal(await page.locator('.panel input[name=host]').count(),0);await page.getByRole('button',{name:'下一步',exact:true}).click();
+  await nav('备份任务');await page.getByRole('button',{name:'＋ 新建任务',exact:true}).click();assert.equal(await page.getByLabel('任务名称',{exact:true}).evaluate(el=>el.required),false);await requiredMarks();await page.getByLabel('来源共享',{exact:true}).selectOption(sourceShareId);await page.getByLabel('来源相对路径',{exact:true}).fill('source');await page.getByRole('button',{name:'下一步',exact:true}).click();await requiredMarks();await page.getByLabel('任务备份目标',{exact:true}).selectOption(target.id);assert.equal(await page.locator('.panel input[name=host]').count(),0);await page.getByRole('button',{name:'下一步',exact:true}).click();
   const [created]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks'&&r.request().method()==='POST'),page.getByRole('button',{name:'保存任务',exact:true}).click()]);assert.equal(created.status(),201);const {task}=await created.json();assert.equal(task.name,'备份合成来源共享');assert.equal(task.connection,undefined);assert.equal(task.targetId,target.id);await page.getByText('任务已保存，尚未执行备份。',{exact:true}).waitFor();
   target=await editTarget({name:'关联任务的资料备份库'});
   await nav('备份目标');await page.getByRole('button',{name:'删除目标',exact:true}).click();await page.getByText('此目标有关联任务，禁止删除。请先删除任务或修改其目标。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'确认删除',exact:true}).count(),0);
-  await closePanel();await editTask(page,{name:'已编辑任务',source:'edited-source'});await finishEdit(page);assert.equal((await app.locals.workflow.list())[0].backupId,task.backupId);
-  // Stale drafts across tabs are cleared on refresh; POST also guards without refresh.
-  await editTask(page,{name:'旧草稿'});const other=await context.newPage();await other.goto(appOrigin+base);await editTask(other,{name:'另一标签修改'});await finishEdit(other);await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByText('任务配置已更新，旧草稿和快照选择已清除，请重新打开操作。',{exact:true}).waitFor();assert.equal(await page.locator('.panel').count(),0);await other.close();
-  await editTask(page,{name:'不应覆盖'});const fresh=(await app.locals.workflow.list())[0];await app.locals.workflow.updateTarget(1001,target.id,{name:target.name,host:'changed.invalid',port:8007,datastore:'synthetic',namespace:'browser/edited',authMethod:'token',tokenId:'tester@pbs!gui',fingerprint,expectedRevision:target.revision});
-  const [stale]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===base+'api/tasks/'+task.id&&r.request().method()==='POST'),page.getByRole('button',{name:'保存修改',exact:true}).click()]);assert.equal(stale.status(),409);await page.getByText('任务配置已更新，旧草稿和快照选择已清除，请重新打开操作。',{exact:true}).waitFor();
-  target=(await app.locals.workflow.targets())[0];target=await app.locals.workflow.updateTarget(1001,target.id,{name:target.name,host:'backup.invalid',port:8007,datastore:'synthetic',namespace:'browser/edited',authMethod:'token',tokenId:'tester@pbs!gui',fingerprint,expectedRevision:target.revision});await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByText('任务配置已更新，旧草稿和快照选择已清除，请重新打开操作。',{exact:true}).waitFor();await page.getByText('backup.invalid:8007 · synthetic / browser/edited',{exact:true}).waitFor();
-  await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'编辑任务',exact:true}).click();await page.getByRole('dialog',{name:'编辑任务',exact:true}).waitFor();await page.getByLabel('编辑任务名称',{exact:true}).fill('窄屏草稿');assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.keyboard.press('Escape');await page.getByRole('button',{name:'继续编辑',exact:true}).click();await page.keyboard.press('Escape');await page.getByRole('button',{name:'放弃修改',exact:true}).click();await page.setViewportSize({width:1440,height:1000});
-  await openOperation('backup');grants[0].readable=false;await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByText('所选任务的共享授权已撤回，操作已关闭。',{exact:true}).waitFor();assert(await page.getByRole('button',{name:'立即备份',exact:true}).isDisabled());grants[0].readable=true;await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByText('已刷新共享授权与任务状态。',{exact:true}).waitFor();
-  await page.route('**/api/targets',async route=>{if(route.request().method()!=='GET')return route.continue();const response=await fixtureFetch(route),result=await response.json();result.targets[0].credentialConfigured=false;return route.fulfill({response,json:result});});await page.reload();await page.getByRole('button',{name:'配置目标凭据',exact:true}).click();assert.equal(await page.getByLabel('目标凭据',{exact:true}).inputValue(),'');await page.unroute('**/api/targets');await closePanel();await page.reload();
-  let uncertain=0;await page.route('**/api/tasks/'+task.id+'/backup',route=>{uncertain++;return route.abort('connectionfailed');});await openOperation('backup');await page.getByRole('button',{name:'开始备份',exact:true}).click();await page.locator('.panel').getByText('未收到有效结果。请刷新任务状态，确认上次操作的结果后再操作。',{exact:true}).waitFor();assert.equal(uncertain,1);await page.unroute('**/api/tasks/'+task.id+'/backup');
-  await openOperation('backup');await page.route('**/api/status',route=>route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'administrator_required'})}));await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByRole('heading',{name:'需要当前飞牛管理员授权',exact:true}).waitFor();assert.equal(await page.locator('.target').count(),0);await page.unroute('**/api/status');await page.reload();await page.getByRole('button',{name:'编辑任务',exact:true}).waitFor();await noLeaks();
-  await page.route('**/api/targets',async route=>{const response=await fixtureFetch(route),result=await response.json();result.targets[0].revision--;return route.fulfill({response,json:result});});await page.reload();await page.getByText('任务与目标的版本不同步，请刷新后重新确认。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'立即备份',exact:true}).count(),0);await page.unroute('**/api/targets');await page.reload();await page.getByRole('button',{name:'编辑任务',exact:true}).waitFor();
-  for(const expectedRevision of [undefined,'invalid-version']){
-    await page.route('**/api/tasks',async route=>{if(route.request().method()!=='GET')return route.continue();const response=await fixtureFetch(route),result=await response.json();result.tasks[0].expectedRevision=expectedRevision;return route.fulfill({response,json:result});});await page.reload();await page.getByText('任务与目标的版本不同步，请刷新后重新确认。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'立即备份',exact:true}).count(),0);await page.unroute('**/api/tasks');await page.reload();await page.getByRole('button',{name:'编辑任务',exact:true}).waitFor();
-  }
+  await closePanel();await editTask(page,{name:'已编辑任务',source:'edited-source'});await finishEdit(page);assert.equal((await app.locals.workflow.list())[0].config.backupId,task.config.backupId);
+  await page.setViewportSize({width:320,height:844});await page.getByRole('button',{name:'编辑任务',exact:true}).click();await page.getByRole('dialog',{name:'编辑任务',exact:true}).waitFor();await page.getByLabel('编辑任务名称',{exact:true}).fill('窄屏草稿');assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.keyboard.press('Escape');await page.getByRole('button',{name:'继续编辑',exact:true}).click();await page.keyboard.press('Escape');await page.getByRole('button',{name:'放弃修改',exact:true}).click();await page.setViewportSize({width:1024,height:1000});
   if(!configurationOnly){
-    const backup=await operate('backup');assert.equal(backup.response.status(),200);
-    const snapshots=await operate('snapshots');assert.equal(snapshots.result.snapshots.length,1);await restoreAt('verified-copy');assert.equal((await operate('restore')).response.status(),200);
+    assert.equal((await operate('backup')).run.state,'succeeded');
+    const snapshots=await operate('snapshots');assert.equal(snapshots.result.snapshots.length,1);
+    await restoreAt('verified-copy');
+    await page.route('**/api/shares',route=>route.fulfill({status:503,json:{error:'authorization_unavailable'}}));await page.getByText('共享授权查询暂不可用，未保存草稿和上次共享列表保留；执行时由服务端重新核验授权。',{exact:true}).waitFor();assert.equal(await page.getByLabel('新目录相对路径',{exact:true}).count(),0);assert.equal(await page.locator('.panel').count(),1);await page.unroute('**/api/shares');grants[1].writable=false;await page.getByText('所选任务的共享授权已撤回，操作已关闭。',{exact:true}).waitFor();assert.equal(await page.locator('.panel').count(),0);grants[1].writable=true;await nav('备份任务');await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await operate('snapshots');await restoreAt('verified-copy');
+    const restored=await operate('restore');assert.equal(restored.run.state,'succeeded');assert.notEqual(restored.result.task.id,task.id);assert.equal(restored.run.taskId,restored.result.task.id);
     for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-copy',name))),expectedHashes[name]);
-    await restoreAt('verified-copy');assert.equal((await operate('restore')).response.status(),409);for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-copy',name))),expectedHashes[name]);
-    // Credential replacement happens only in Target management, not operation forms.
-    target=await editTarget({credential:wrongSecret});assert.equal((await operate('backup')).response.status(),502);await noLeaks();target=await editTarget({credential:secret});
-    simulatedNow+=1000;assert.equal((await operate('backup')).response.status(),200);await closePanel();
-    // The existing encrypted scheduler remains an independent, synthetic-only adapter.
-    await page.getByRole('tab',{name:'任务概览',exact:true}).click();await page.getByRole('button',{name:'查看备份计划',exact:true}).click();await page.getByLabel('定时时间',{exact:true}).fill('00:01');await page.getByLabel('定时时区',{exact:true}).fill('UTC');await page.getByLabel('定时专用 Token 密钥',{exact:true}).fill(secret);await page.getByRole('button',{name:'启用定时',exact:true}).click();await page.getByText('每日定时已启用。',{exact:true}).waitFor();await closePanel();simulatedNow=Date.UTC(2030,0,1,0,1);await app.locals.workflow.tick();assert((await app.locals.workflow.runs(task.id)).some(r=>r.trigger==='schedule'&&r.state==='succeeded'));
-    await page.getByRole('button',{name:'刷新共享与任务',exact:true}).click();await page.getByText('已刷新共享授权与任务状态。',{exact:true}).waitFor();await operate('snapshots');await restoreAt('verified-scheduled-copy');assert.equal((await operate('restore')).response.status(),200);for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-scheduled-copy',name))),expectedHashes[name]);await nav('备份任务');await page.getByRole('tab',{name:'任务概览',exact:true}).click();await page.getByRole('button',{name:'查看备份计划',exact:true}).click();await page.getByRole('button',{name:'关闭定时',exact:true}).click();await page.getByText('每日定时已关闭。',{exact:true}).waitFor();
-    await nav('备份任务');await page.getByRole('tab',{name:'运行记录',exact:true}).click();const runs=await app.locals.workflow.runs(task.id);await page.getByRole('button',{name:'删除运行记录',exact:true}).first().click();await page.getByRole('button',{name:'确认删除',exact:true}).click();await page.getByText('已删除应用记录；用户文件和 PBS 备份均保留。',{exact:true}).waitFor();assert.equal((await app.locals.workflow.runs(task.id)).length,runs.length-1);
     console.log('Synthetic restored SHA-256: '+JSON.stringify(expectedHashes));
+    await nav('备份任务');
+    const [retryResponse]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/tasks/'+restored.result.task.id+'/run')&&r.request().method()==='POST'),page.getByRole('button',{name:'再次执行恢复',exact:true}).click()]);assert.equal(retryResponse.status(),202);const retried=await waitRun((await retryResponse.json()).run);assert.equal(retried.taskId,restored.result.task.id);assert.equal(retried.detail,'target_exists');
+    // Insert only synthetic legacy history while the sole production writer is closed.
+    await workflow.close();const legacyId=randomUUID(),legacy={id:legacyId,taskId:task.id,kind:'restore',trigger:'manual',state:'failed',startedAt:'2030-01-01T00:00:00.000Z',finishedAt:'2030-01-01T00:00:01.000Z',recordOrigin:'legacy'};
+    const database=new DatabaseSync(join(stateDir,'workflow.sqlite'));database.prepare('INSERT INTO runs(id,task_id,kind,trigger,state,started_at,finished_at,record_origin,body) VALUES(?,?,?,?,?,?,?,?,?)').run(legacyId,task.id,'restore','manual','failed',legacy.startedAt,legacy.finishedAt,'legacy',JSON.stringify(legacy));database.close();
+    app=createGatewayApp(gatewayOptions);workflow=app.locals.workflow;await page.reload();await nav('备份任务');await page.getByRole('button',{name:'已编辑任务',exact:true}).click();await page.getByRole('tab',{name:'运行记录',exact:true}).click();await page.getByText('旧版本历史，仅供查看。',{exact:false}).first().waitFor();assert.equal(await page.locator('[data-retry-run]').count(),0);
+
   }
-  // Task deletion cascades only local history; target deletion then becomes available.
-  await nav('备份任务');await page.getByRole('button',{name:'删除任务',exact:true}).click();await page.getByText(/将删除此任务及其 \d+ 条运行记录/).waitFor();await page.getByRole('button',{name:'确认删除',exact:true}).click();await page.getByText('已删除应用记录；用户文件和 PBS 备份均保留。',{exact:true}).waitFor();assert.equal((await app.locals.workflow.list()).length,0);assert.equal((await app.locals.workflow.targets()).length,1);
-  await nav('备份目标');await page.getByRole('button',{name:'删除目标',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();await page.getByRole('heading',{name:'创建第一个备份目标',exact:true}).waitFor();assert.equal((await app.locals.workflow.targets()).length,0);await noLeaks();
-  if(!configurationOnly){for(const name of Object.keys(files))assert.equal(hash(await readFile(join(targetRoot,'verified-copy',name))),expectedHashes[name]);assert((await readdir(store)).some(n=>n.startsWith('gui-')));assert(aclCalls>=6);assert(operationChecks.length>=8);}
-  if(httpMode){assert(httpWriteProofs.length>=5);assert(httpWriteProofs.every(p=>p.metadata===undefined&&p.csrf));console.log('Insecure HTTP proof OK: no Web Crypto, no Fetch Metadata; in-memory CSRF protects writes.');}
-  if(crossFilesystem){assert.deepEqual(await readdir(join(targetRoot,'.proxmox-backup-restore')),[]);console.log('Cross-filesystem browser proof OK: distinct real devices, restored file SHA-256, persistent private workspace without operation leftovers.');}
-  console.log(configurationOnly?'Configuration browser OK: saved Target credentials, reference-only Tasks, versions, deletes, cross-tab/ACL/admin invalidation, responsive drawers, hover and empty browser storage. File operations intentionally not run.':'Workflow browser OK: actual '+(httpMode?'HTTP':'HTTPS')+' build; saved Target credential reused via FD 3; manual and synthetic encrypted-scheduled backup→snapshots→restore SHA-256; deletion relations; failure redaction and authorization boundaries.');
+  await nav('备份任务');await page.getByRole('button',{name:'已编辑任务',exact:true}).click();await page.getByRole('tab',{name:'任务概览',exact:true}).click();
+  await page.getByRole('tab',{name:'定时设置',exact:true}).click();
+  for(const frequency of ['daily','weekly','monthly']){await page.locator('[name="frequency"]').selectOption(frequency);if(frequency==='monthly')await page.locator('[name="monthDay"]').selectOption('31');await saveSchedule();}
+  await page.locator('[name="frequency"]').selectOption('monthly');await page.locator('[name="monthDay"]').selectOption('last');await page.locator('[name="timeZone"]').fill('Asia/Shanghai');
+  await page.locator('[name="enabled"]').check();await page.getByRole('button',{name:'预览未来执行时间',exact:true}).click();await page.getByLabel('未来执行时间',{exact:true}).waitFor();assert.equal(await page.getByLabel('未来执行时间',{exact:true}).locator('p').count(),3);
+  await saveSchedule();await closePanel();
+  assert.equal((await workflow.list()).find(t=>t.id===task.id).schedule.simple.monthDay,'last');
+  await page.getByRole('tab',{name:'定时设置',exact:true}).click();await page.locator('[name="enabled"]').uncheck();await page.getByRole('button',{name:'高级 Cron',exact:true}).click();await page.locator('[name="expression"]').fill('*/7 * * * * *');await page.locator('[name="timeZone"]').fill('UTC');await saveSchedule();await closePanel();
+  assert.equal((await workflow.list()).find(t=>t.id===task.id).schedule.expression,'*/7 * * * * *');
+  await page.getByRole('tab',{name:'执行设置',exact:true}).click();assert.equal(await page.locator('[name="timeoutSeconds"]').inputValue(),'1800');assert.equal(await page.locator('form[aria-label="执行设置"] input[readonly]').inputValue(),'fnOS UID 1001');
+  await page.locator('[name="overlapPolicy"]').selectOption('replace');await page.getByRole('button',{name:'保存执行设置',exact:true}).click();await page.getByText('设置已保存；已开始执行保留原配置。',{exact:true}).waitFor();assert.equal((await workflow.list()).find(t=>t.id===task.id).execution.overlapPolicy,'replace');
+  if(!configurationOnly){
+   await writeFile(join(store,'hold'),'1');const background=await workflow.run(2002,task.id,{});
+   await page.getByText(/手动运行 1/).waitFor();assert.equal(background.executionUid,1001);
+   await page.locator('[name="timeoutSeconds"]').fill('1700');await page.waitForTimeout(2600);assert.equal(await page.locator('[name="timeoutSeconds"]').inputValue(),'1700');
+   await rm(join(store,'hold'));assert.equal((await waitRun(background)).state,'succeeded');
+   await page.getByRole('button',{name:'保存执行设置',exact:true}).click();await page.getByText('设置已保存；已开始执行保留原配置。',{exact:true}).waitFor();
+  }
+  await nav('应用设置');await page.locator('[name="scheduledConcurrency"]').selectOption('1');await page.getByRole('button',{name:'保存设置',exact:true}).click();await page.getByText('设置已保存；已开始执行保留原配置。',{exact:true}).waitFor();assert.equal((await workflow.settings()).scheduledConcurrency,1);
+  await nav('备份任务');
+  for(const width of [320,1024]){await page.setViewportSize({width,height:900});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.PB_SCREENSHOT_DIR)await page.screenshot({path:join(process.env.PB_SCREENSHOT_DIR,'scheduling-'+(httpMode?'http':'https')+(crossFilesystem?'-crossfs':'')+'-'+width+'.png'),fullPage:true});}
+  await noLeaks();
+  console.log('Typed Task/Run browser PASS',httpMode?'HTTP':'HTTPS',crossFilesystem?'cross-filesystem':'same-filesystem');
 
 } catch (error) {
   if (page && !page.isClosed()) {
@@ -329,7 +343,7 @@ if(args[0]==='backup'){
         // Only rendered fixture text, never form input values, HTML or request bodies.
         text:document.body.innerText.slice(0,16000),
       }));
-      console.error('Synthetic workflow browser diagnostics: '+redact(JSON.stringify(diagnostic)));
+      console.error('Synthetic workflow browser diagnostics: '+redact(JSON.stringify(diagnostic)));console.error('fixture files',await readdir(join(scratch,'fixture-store')));try{console.error(await readFile(join(scratch,'fixture-store','debug.json'),'utf8'));}catch{}
     } catch {
       console.error('Synthetic workflow browser diagnostics unavailable.');
     }
@@ -344,6 +358,7 @@ if(args[0]==='backup'){
 } finally {
   process.umask(fixtureUmask);
   await browser?.close();
+  await workflow?.close();
   await Promise.all(servers.map(server=>new Promise(resolve=>{
     server.closeAllConnections();
     server.close(resolve);

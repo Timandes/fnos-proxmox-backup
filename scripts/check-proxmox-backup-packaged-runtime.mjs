@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {readFile,readdir,lstat,mkdtemp,mkdir,rm} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {dirname,join,resolve,sep} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 
 assert.equal(process.platform,'linux');
 assert.notEqual(process.getuid(),0,'Use an ordinary isolated test user');
 const server=resolve(process.argv[2]);
-assert.equal(resolve(dirname(new URL(import.meta.url).pathname)),server,'Copy this checker into the extracted server');
+assert.equal(resolve(dirname(fileURLToPath(import.meta.url))),server,'Copy this checker into the extracted server');
 await assert.rejects(lstat(join(server,'package.json')),{code:'ENOENT'});
 const require=createRequire(pathToFileURL(join(server,'packaged-check.mjs')));
 for(const dependency of ['express','node-cron']){

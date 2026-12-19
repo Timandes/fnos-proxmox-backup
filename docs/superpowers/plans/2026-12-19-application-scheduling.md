@@ -1,6 +1,8 @@
 # Application Scheduling Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
+
+**实施状态：** Task 1–11 已实现并独立审阅通过；Task 12 在隔离合成数据、源码和实际 FPK 中验收，未安装真实 NAS 应用或迁移用户库。证据见 [调度验收](../../application-scheduling-acceptance.md)。
 
 **Goal:** 将应用升级为统一 Task / Run 模型，使用 node-cron 独立调度，并支持有完整超时预算、定时并发额度及 skip/replace 策略的统一执行器。
 
@@ -86,16 +88,16 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes Schedule；Produces `parseSchedule(value):Schedule|null`、`compileSchedule(schedule):{expression,timeZone}`、`createCronAdapter({cron}={})`，后者提供 `next(schedule,afterMs):number|null`、`interval(schedule,atMs):{previousMs,nextMs,intervalMs}`、`register(schedule,onOccurrence):{stop(),destroy()}`、`close()`。`next` 严格大于 afterMs；`interval` 找到 previousMs <= atMs < nextMs，包含实际 DST 间隔。
 
-- [ ] **Step 1: 写失败测试。** `simple_modes_compile_to_framework_patterns` 断言每天 02:00→`0 0 2 * * *`、周一/周日→`0 0 2 * * 1,0`、月末→`0 0 2 L * *`；`raw_cron_has_no_minute_only_gate` 断言 5/6 段均按框架 validate；`short_month_skips_31st` 断言 2030 年 1 月 31 日后下一次为 3 月 31 日。
+- [x] **Step 1: 写失败测试。** `simple_modes_compile_to_framework_patterns` 断言每天 02:00→`0 0 2 * * *`、周一/周日→`0 0 2 * * 1,0`、月末→`0 0 2 L * *`；`raw_cron_has_no_minute_only_gate` 断言 5/6 段均按框架 validate；`short_month_skips_31st` 断言 2030 年 1 月 31 日后下一次为 3 月 31 日。
 
   ```js
   assert.equal(compileSchedule({enabled:true,mode:'simple',timeZone:'UTC',simple:{frequency:'monthly',time:'02:00',monthDay:'last'}}).expression, '0 0 2 L * *');
   assert.equal(compileSchedule(parseSchedule({enabled:true,mode:'cron',timeZone:'UTC',expression:'0 */10 * * * *'})).expression, '0 */10 * * * *');
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-schedule.test.mjs proxmox-backup-cron-adapter.test.mjs`；新增适配器未实现而 FAIL，不接受依赖加载失败冒充行为红灯。
-- [ ] **Step 3: 实现接口并精确锁定 `node-cron: 4.6.0`。** 此时才 `npm install --save-exact node-cron@4.6.0`。简单模式用同一框架编译出的规则，高级保留原式，仅使用框架语法校验。时区用 Intl 核验，不扫 UTC 分钟、不另写 cron 引擎。4.6.0 的公开 getNextRuns 从“现在”计算，不能替代任意 S 的 N：把已核对的 `createTask(...).timeMatcher.getNextMatch(Date)` 限定封装在本适配器，核验方法形状、严格前进并 destroy 临时任务；这是精确版本内部接口依赖，不能使用不存在的 dist 深层导出或复制框架源码。
-- [ ] **Step 4: 补齐并跑时间契约测试。** `dst_gap_skipped_and_fold_deduped` 覆盖 Europe/Berlin 春季缺失时刻、秋季重复小时的每分钟规则；`interval_at_manual_request_is_actual_enclosing_interval` 验证非等间隔和 DST。查前次时刻采用对“框架 next(t) <= atMs”的单调条件向后扩界、再按秒二分，不逐秒枚举历史；无可用未来点时保留已保存规则并返回明确调度错误，不自动关计划或伪造固定间隔。运行 Step 2 命令 PASS；随后在 Node 22.13.0 / 22.x 都验证打包后的内部接口契约。
-- [ ] **Step 5: 提交。** 仅添加本任务文件，`git commit -m "feat: add node-cron schedule adapter"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-schedule.test.mjs proxmox-backup-cron-adapter.test.mjs`；新增适配器未实现而 FAIL，不接受依赖加载失败冒充行为红灯。
+- [x] **Step 3: 实现接口并精确锁定 `node-cron: 4.6.0`。** 此时才 `npm install --save-exact node-cron@4.6.0`。简单模式用同一框架编译出的规则，高级保留原式，仅使用框架语法校验。时区用 Intl 核验，不扫 UTC 分钟、不另写 cron 引擎。4.6.0 的公开 getNextRuns 从“现在”计算，不能替代任意 S 的 N：把已核对的 `createTask(...).timeMatcher.getNextMatch(Date)` 限定封装在本适配器，核验方法形状、严格前进并 destroy 临时任务；这是精确版本内部接口依赖，不能使用不存在的 dist 深层导出或复制框架源码。
+- [x] **Step 4: 补齐并跑时间契约测试。** `dst_gap_skipped_and_fold_deduped` 覆盖 Europe/Berlin 春季缺失时刻、秋季重复小时的每分钟规则；`interval_at_manual_request_is_actual_enclosing_interval` 验证非等间隔和 DST。查前次时刻采用对“框架 next(t) <= atMs”的单调条件向后扩界、再按秒二分，不逐秒枚举历史；无可用未来点时保留已保存规则并返回明确调度错误，不自动关计划或伪造固定间隔。运行 Step 2 命令 PASS；随后在 Node 22.13.0 / 22.x 都验证打包后的内部接口契约。
+- [x] **Step 5: 提交。** 仅添加本任务文件，`git commit -m "feat: add node-cron schedule adapter"`。
 
 ## Task 2：统一 Task / Run 校验、固定身份与版本
 
@@ -103,7 +105,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes Task 1 `parseSchedule`；Produces `validateTask(body,{allowUnnamed=false,old}={}):{name,type,targetId,config,execution}`、`validateExecution(value):ExecutionConfig`、`validateStoredRun(value,{taskType,legacy=false}={}):Run`、保留 `executionKey(task,target)` / `taskExpected(task,target)` / `taskRevision(task)` 名称。编辑时通过可信 old 继承不可变 type 和被省略的 execution；UID 不从 body 接受，持久化时由可信管理入口提供。
 
-- [ ] **Step 1: 写失败测试。** `typed_task_defaults` 断言 timeoutSeconds=1800、overlapPolicy=skip；`restore_run_owns_restore_task_but_snapshot_keeps_source_group` 断言 Run.taskId 属于 restore Task，snapshot 保留源 backupId，不能继续按 `gui-Run.taskId` 校验；`legacy_system_trigger_preserved` 接受 legacy system、拒绝新 system。`checkpoint_and_name_do_not_change_execution_key` 固定版本职责。
+- [x] **Step 1: 写失败测试。** `typed_task_defaults` 断言 timeoutSeconds=1800、overlapPolicy=skip；`restore_run_owns_restore_task_but_snapshot_keeps_source_group` 断言 Run.taskId 属于 restore Task，snapshot 保留源 backupId，不能继续按 `gui-Run.taskId` 校验；`legacy_system_trigger_preserved` 接受 legacy system、拒绝新 system。`checkpoint_and_name_do_not_change_execution_key` 固定版本职责。
 
   ```js
   assert.deepEqual(validateExecution(undefined), {timeoutSeconds:1800,overlapPolicy:'skip'});
@@ -111,10 +113,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.notEqual(restoreTask.id, sourceBackupTask.id);
   assert.equal(restoredRun.snapshot, restoreTask.config.snapshot);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-model.test.mjs proxmox-backup-history.test.mjs`，确认新增语义 FAIL。
-- [ ] **Step 3: 实现通用模型。** backup config 是 shareId/source/backupId/archive；restore config 是完整 snapshot/archive/destinationShareId/destination、可选 sourceTaskId。新 kind 与 Task.type 一致；type 创建后不可更改，legacy 类型例外仅迁移内部使用。修改历史校验器的 startedAt 非空假设和 snapshot-owner 绑定；executionKey 包含类型、执行配置、固定 UID 及 Target.executionRevision，排除名称、运行状态和 checkpoint。
-- [ ] **Step 4: 运行通过测试。** 增加 `unknown_legacy_identity_is_null_not_zero`、`raw_detail_and_credentials_are_rejected`；前后端 taskRevision 与 taskExpected 使用同一规范字段顺序，运行 Step 2 命令及 `node --test proxmox-backup-app-ui.test.mjs`，PASS。
-- [ ] **Step 5: 提交。** `git commit -m "refactor: unify typed tasks and run validation"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-model.test.mjs proxmox-backup-history.test.mjs`，确认新增语义 FAIL。
+- [x] **Step 3: 实现通用模型。** backup config 是 shareId/source/backupId/archive；restore config 是完整 snapshot/archive/destinationShareId/destination、可选 sourceTaskId。新 kind 与 Task.type 一致；type 创建后不可更改，legacy 类型例外仅迁移内部使用。修改历史校验器的 startedAt 非空假设和 snapshot-owner 绑定；executionKey 包含类型、执行配置、固定 UID 及 Target.executionRevision，排除名称、运行状态和 checkpoint。
+- [x] **Step 4: 运行通过测试。** 增加 `unknown_legacy_identity_is_null_not_zero`、`raw_detail_and_credentials_are_rejected`；前后端 taskRevision 与 taskExpected 使用同一规范字段顺序，运行 Step 2 命令及 `node --test proxmox-backup-app-ui.test.mjs`，PASS。
+- [x] **Step 5: 提交。** `git commit -m "refactor: unify typed tasks and run validation"`。
 
 ## Task 3：原子 SQLite v2 升级与旧 JSON 首次导入
 
@@ -122,7 +124,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes Task 2 类型/校验；Produces `upgradeStore({database,stateDir,clock,failpoint}):Promise<{fromVersion,toVersion,backupPath}>`、`readLegacyState(stateDir):Promise<{targets,tasks,runs}>` 的 v2 归一化输出；`createStateStore().init()` 保证任何工作线程或调度注册前完成升级。failpoint 仅测试依赖注入，不能通过请求启用。
 
-- [ ] **Step 1: 写失败测试。** 用测试内 v1 DDL 生成私有合成库；`upgrade_preserves_ids_secrets_groups_and_legacy_restore_owner` 比较全部原 Task/Run/Target ID、kind、snapshot、目标摘要与凭据；含 trigger=system、参数不完整恢复、已删历史 Target。`upgrade_failure_rolls_back_v1` 在建表/复制/版本更新前注入失败，断言 user_version=1、行数及内容仍一致。
+- [x] **Step 1: 写失败测试。** 用测试内 v1 DDL 生成私有合成库；`upgrade_preserves_ids_secrets_groups_and_legacy_restore_owner` 比较全部原 Task/Run/Target ID、kind、snapshot、目标摘要与凭据；含 trigger=system、参数不完整恢复、已删历史 Target。`upgrade_failure_rolls_back_v1` 在建表/复制/版本更新前注入失败，断言 user_version=1、行数及内容仍一致。
 
   ```js
   assert.equal(afterRestore.taskId, beforeRestore.taskId);
@@ -131,10 +133,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.deepEqual(afterRunIds, beforeRunIds);
   assert.equal(rollbackDatabase.prepare('PRAGMA user_version').get().user_version, 1);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-store-upgrade.test.mjs proxmox-backup-migration.test.mjs`；应为版本/数据映射断言 FAIL。
-- [ ] **Step 3: 实现迁移。** 依据批准 DDL 建 v2，legacy 允许 system，native 仍仅 manual/schedule。唯一写者停止后制作 0600 一致性副本，使用 Node 22.13 已有的 SQLite `VACUUM INTO` 到受控私有新路径并核验/同步；不依赖更新 Node 才有的 backup API。短事务重建 tasks/runs、保留 targets/metadata，旧四来源列→config、删除手动成功门槛列；旧恢复不新增 Task。先将残留运行态恢复为 interrupted、等待态取消，再建活动唯一索引，核对外键/完整性/数量，最后 user_version=2 提交。
-- [ ] **Step 4: 跑兼容与失败测试。** `legacy_json_preserves_schedule_before_normalization` 保留首导入时规则/时区/开关，不能复用原先强制 disabled 的输出；`sqlite_authoritative_over_migrated_json` 不复活旧计划；`upgrade_reopen_is_idempotent`、`wrong_modes_links_and_sidecars_fail_closed`、`unknown_uid_stays_unbound` 全 PASS。运行 `node --test proxmox-backup-store-upgrade.test.mjs proxmox-backup-store.test.mjs proxmox-backup-migration.test.mjs`。
-- [ ] **Step 5: 提交。** `git commit -m "feat: migrate workflow storage to typed tasks"`。迁移测试只用临时合成库，不打开真实 workflow.sqlite。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-store-upgrade.test.mjs proxmox-backup-migration.test.mjs`；应为版本/数据映射断言 FAIL。
+- [x] **Step 3: 实现迁移。** 依据批准 DDL 建 v2，legacy 允许 system，native 仍仅 manual/schedule。唯一写者停止后制作 0600 一致性副本，使用 Node 22.13 已有的 SQLite `VACUUM INTO` 到受控私有新路径并核验/同步；不依赖更新 Node 才有的 backup API。短事务重建 tasks/runs、保留 targets/metadata，旧四来源列→config、删除手动成功门槛列；旧恢复不新增 Task。先将残留运行态恢复为 interrupted、等待态取消，再建活动唯一索引，核对外键/完整性/数量，最后 user_version=2 提交。
+- [x] **Step 4: 跑兼容与失败测试。** `legacy_json_preserves_schedule_before_normalization` 保留首导入时规则/时区/开关，不能复用原先强制 disabled 的输出；`sqlite_authoritative_over_migrated_json` 不复活旧计划；`upgrade_reopen_is_idempotent`、`wrong_modes_links_and_sidecars_fail_closed`、`unknown_uid_stays_unbound` 全 PASS。运行 `node --test proxmox-backup-store-upgrade.test.mjs proxmox-backup-store.test.mjs proxmox-backup-migration.test.mjs`。
+- [x] **Step 5: 提交。** `git commit -m "feat: migrate workflow storage to typed tasks"`。迁移测试只用临时合成库，不打开真实 workflow.sqlite。
 
 ## Task 4：Run 接收、持久队列与原子状态转换
 
@@ -142,7 +144,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes Task 3 同一数据库连接；Produces store 方法 `bindExecutionUid(taskId,uid,expectedRevision):Promise<Task>`、`admitRun(request,{now,deadlineAt,configurationKey,executionUid}):Promise<Admission>`、`claimRun(runId,{now}):Promise<Run|null>`、`settleRun(runId,{expectedStates,patch}):Promise<Run>`、`cancelQueued({taskId?,configurationKey?,scheduledOnly?,detail}):Promise<Run[]>`、`listQueuedScheduled():Promise<Run[]>`、`getRun(taskId,runId):Promise<Run>`、`getSettings():Promise<{scheduledConcurrency}>`、`saveSettings({scheduledConcurrency}):Promise<object>`。事务分配 metadata.run_sequence，并原子读/更新 schedule_checkpoint；claim 从同一事务内的 metadata 取当前并发上限，不信任调用方缓存。 既有 `saveSchedule(id,schedule,{executionUid,expectedRevision}={})` 扩展可信服务端第三参数；首次启用绑定身份与保存计划同事务，已有身份不覆盖。首次手动受理/启用先核对绑定前请求版本，再使用绑定后的配置键创建事实，不能把自身绑定误判为请求过期。
 
-- [ ] **Step 1: 写失败测试。** `admission_is_idempotent_and_fifo_uses_request_seq`：相同 triggerKey 只一条 Run，回拨 wall clock 不改变 FIFO。`replace_marks_old_stopping_before_new_claim`：旧 running→stopping、新 queued；旧未确认退出时 claim 失败。`concurrent_first_uid_binding_has_one_winner`：绑定后不得切换为后到 UID。
+- [x] **Step 1: 写失败测试。** `admission_is_idempotent_and_fifo_uses_request_seq`：相同 triggerKey 只一条 Run，回拨 wall clock 不改变 FIFO。`replace_marks_old_stopping_before_new_claim`：旧 running→stopping、新 queued；旧未确认退出时 claim 失败。`concurrent_first_uid_binding_has_one_winner`：绑定后不得切换为后到 UID。
 
   ```js
   assert.equal(secondAdmission.run.id, firstAdmission.run.id);
@@ -150,10 +152,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.deepEqual(fifo.map(run=>run.requestSeq), [...fifo.map(run=>run.requestSeq)].sort((a,b)=>a-b));
   assert.equal(await store.claimRun(replacement.id,{now}), null);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-run-store.test.mjs`，新增原子方法尚未实现，FAIL。
-- [ ] **Step 3: 实现短事务方法。** 同任务接收合并 skip/replace 判断：skip 写终态 skipped；replace 取消旧 queued、标记旧 running 为 stopping，返回 stopRunIds，由执行器出事务后马上终止。调度与手动接收均使用此入口；重复投递、过期或版本/身份/参数无效不触发替换。新 Run 的 deadline 固定，queued→running 只在配置仍匹配、无同任务 running/stopping 且定时额度可用时提交。只有 schedule 占额，stopping 未退出仍计数；设置严格整数 1–8，默认 2。
-- [ ] **Step 4: 运行通过测试。** `legacy_null_uid_binds_only_on_explicit_manual_or_enable` 覆盖 UID 0；`native_cannot_write_legacy_origin`、`queued_and_stopping_are_not_pruned`、`stale_completion_does_not_overwrite_success`、`target_edit_cancels_only_old_pending_config`。删除运行中 Task/Run 仍被既有生命周期约束阻止，删除本地记录不触远端。运行本任务及 store/upgrade 测试 PASS。
-- [ ] **Step 5: 提交。** `git commit -m "feat: persist atomic run admission and scheduled queue"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-run-store.test.mjs`，新增原子方法尚未实现，FAIL。
+- [x] **Step 3: 实现短事务方法。** 同任务接收合并 skip/replace 判断：skip 写终态 skipped；replace 取消旧 queued、标记旧 running 为 stopping，返回 stopRunIds，由执行器出事务后马上终止。调度与手动接收均使用此入口；重复投递、过期或版本/身份/参数无效不触发替换。新 Run 的 deadline 固定，queued→running 只在配置仍匹配、无同任务 running/stopping 且定时额度可用时提交。只有 schedule 占额，stopping 未退出仍计数；设置严格整数 1–8，默认 2。
+- [x] **Step 4: 运行通过测试。** `legacy_null_uid_binds_only_on_explicit_manual_or_enable` 覆盖 UID 0；`native_cannot_write_legacy_origin`、`queued_and_stopping_are_not_pruned`、`stale_completion_does_not_overwrite_success`、`target_edit_cancels_only_old_pending_config`。删除运行中 Task/Run 仍被既有生命周期约束阻止，删除本地记录不触远端。运行本任务及 store/upgrade 测试 PASS。
+- [x] **Step 5: 提交。** `git commit -m "feat: persist atomic run admission and scheduled queue"`。
 
 ## Task 5：受控进程组、强制停止与崩溃回收
 
@@ -161,7 +163,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Produces `createRunProcessManager({stateDir,workerPath,spawn,clock,monotonicNow}={})`，方法 `launch(plan:LaunchPlan):Promise<RunProcessHandle>`、`recover():Promise<{runId,exited}[]>`、`close():Promise<void>`；Handle 为 `{runId,ready:Promise<void>,result:Promise<RunOutcome>,exited:Promise<void>,terminate(reason):Promise<void>}`。terminate 仅在确认整个受控组退出后 resolve；超时或身份异常不伪报退出。
 
-- [ ] **Step 1: 写失败测试。** `kill_reaps_worker_cli_and_grandchild` 用合成进程树持续写私有计数文件，terminate 后三个进程均消失且写入停止；`parent_crash_leaves_no_run_process` 杀掉测试管理父进程并验证组退出；`reused_pid_is_not_signalled` 伪造错误 boot/start-time 身份，不能杀无关进程。Linux 下这些测试不得 skip。
+- [x] **Step 1: 写失败测试。** `kill_reaps_worker_cli_and_grandchild` 用合成进程树持续写私有计数文件，terminate 后三个进程均消失且写入停止；`parent_crash_leaves_no_run_process` 杀掉测试管理父进程并验证组退出；`reused_pid_is_not_signalled` 伪造错误 boot/start-time 身份，不能杀无关进程。Linux 下这些测试不得 skip。
 
   ```js
   await handle.terminate('run_timeout');
@@ -169,10 +171,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   for (const pid of ownedProcessIds) assert.throws(()=>process.kill(pid,0), {code:'ESRCH'});
   assert.equal(unrelatedProcessStillAlive, true);
   ```
-- [ ] **Step 2: 运行失败测试。** `node scripts/build-native-helper.mjs` 后 `node --test proxmox-backup-run-process.test.mjs proxmox-backup-process.test.mjs`；确认缺 supervisor 行为 FAIL，Mac 的 Linux 专用测试明确 skip。
-- [ ] **Step 3: 实现 supervisor 与 manager。** pb-run 为 package 账户原生 supervisor，独立于其受控 worker 进程组；使用父死亡通知/私有管道 EOF、受控 pgid 及子进程回收，在父进程失联时强制停止组。IPC/私有 FD 传 LaunchPlan，秘密不进命令行/env/租约文件；0700 执行目录只存 runId、boot ID、PID/start-time/pgid 等非秘密身份，启动登记与退出解除有握手。不能全机按 CLI 文件名扫杀，不能只 kill JS worker。保持 pb-cli 的 0077 和现有 FD3 契约。
-- [ ] **Step 4: 运行真实退出测试。** 增加 `stop_before_ready_and_exit_before_ack_are_reaped`、`failed_kill_keeps_lease_and_capacity`、`secret_absent_from_cmdline_env_and_lease`；pid 认证、进程组不存在和组内进程回收都确认后才 resolve exited。每次测试 finally 回收自己的进程/目录；运行 Step 2 与 native ABI 测试 PASS，不能把发出 SIGKILL 当成断言。
-- [ ] **Step 5: 提交。** `git commit -m "feat: supervise and reap run process groups"`。
+- [x] **Step 2: 运行失败测试。** `node scripts/build-native-helper.mjs` 后 `node --test proxmox-backup-run-process.test.mjs proxmox-backup-process.test.mjs`；确认缺 supervisor 行为 FAIL，Mac 的 Linux 专用测试明确 skip。
+- [x] **Step 3: 实现 supervisor 与 manager。** pb-run 为 package 账户原生 supervisor，独立于其受控 worker 进程组；使用父死亡通知/私有管道 EOF、受控 pgid 及子进程回收，在父进程失联时强制停止组。IPC/私有 FD 传 LaunchPlan，秘密不进命令行/env/租约文件；0700 执行目录只存 runId、boot ID、PID/start-time/pgid 等非秘密身份，启动登记与退出解除有握手。不能全机按 CLI 文件名扫杀，不能只 kill JS worker。保持 pb-cli 的 0077 和现有 FD3 契约。
+- [x] **Step 4: 运行真实退出测试。** 增加 `stop_before_ready_and_exit_before_ack_are_reaped`、`failed_kill_keeps_lease_and_capacity`、`secret_absent_from_cmdline_env_and_lease`；pid 认证、进程组不存在和组内进程回收都确认后才 resolve exited。每次测试 finally 回收自己的进程/目录；运行 Step 2 与 native ABI 测试 PASS，不能把发出 SIGKILL 当成断言。
+- [x] **Step 5: 提交。** `git commit -m "feat: supervise and reap run process groups"`。
 
 ## Task 6：把实际备份/恢复操作搬入独立 worker
 
@@ -180,7 +182,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes LaunchPlan 与 Task 5 supervisor 协议；Produces `executeOperation(plan,{shares,signal,remainingMs}):Promise<RunOutcome>`、`runCli(cliPath,args,connection,{credential,signal,remainingMs,json,cwd,monitorPath,tempDir}):Promise<unknown>`。两个接口 options.remainingMs 均为 `()=>number`，从同一个截止读取剩余；LaunchPlan.remainingMs 则是启动时的数值快照。worker 只接收一份私有启动快照，创建当前共享 provider 并逐路径核验 plan.executionUid，不写业务 SQLite；使用既有 `stageSource` / `publishRestore`。 manager 可选可信 `getRuntime(plan)` 在 launch 时提供新鲜 socket/token 与 cliPath；均走既有私有 payload，不继承秘密 env。manager 必须覆盖 runtime.workRoot 为其 stateDir/runs/<runId>.work，0700，只在真实退出或可信旧 boot 后清理；lease 不持久化任意删除路径。Task 7/9 负责传入可信回调，浏览器不能提供该上下文。
 
-- [ ] **Step 1: 写失败测试。** `fixed_task_uid_is_used_for_manual_and_schedule` 对两入口记录 shares.resolve/authorize 的 UID；`worker_keeps_original_target_credentials_after_edit` 挂住合成 CLI 后修改 Target，旧 worker 仍只收到启动时秘密；`restore_uses_snapshot_group_not_restore_task_id` 使用不同 owner ID、真实源备份组，保留新目录拒绝覆盖和跨卷发布行为。
+- [x] **Step 1: 写失败测试。** `fixed_task_uid_is_used_for_manual_and_schedule` 对两入口记录 shares.resolve/authorize 的 UID；`worker_keeps_original_target_credentials_after_edit` 挂住合成 CLI 后修改 Target，旧 worker 仍只收到启动时秘密；`restore_uses_snapshot_group_not_restore_task_id` 使用不同 owner ID、真实源备份组，保留新目录拒绝覆盖和跨卷发布行为。
 
   ```js
   assert.deepEqual([...new Set(observedAclUids)], [plan.executionUid]);
@@ -188,10 +190,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.equal(publicOutcomeText.includes(syntheticCredential), false);
   assert.ok(cliBudgets[1] < cliBudgets[0]);
   ```
-- [ ] **Step 2: 运行失败测试。** `node scripts/build-native-helper.mjs`；`node --test proxmox-backup-operations.test.mjs proxmox-backup-files.test.mjs`，确认新 worker 操作入口 FAIL。
-- [ ] **Step 3: 提取操作链。** 将原 workflow 的 CLI 私有 HOME/XDG/FD3、备份暂存、快照核对、恢复暂存及原子 publish 移到上述小模块，不重写已经验证的路径/链接/跨卷算法。秘密经 manager→supervisor→worker 私有管道后再进 CLI FD3；结果 IPC 只允许 RUN_DETAILS 与非秘密字段。每个 CLI 只拿当前 remainingMs，不重新获得 30 分钟。清理限定本 Run 私有目录；被硬停止的私有暂存由回收流程清理，不能删除用户共享或远端快照。 跨卷 publish 的私有载荷名可由 runId 派生，使用 workRoot 内 0600 非秘密 publication journal 记录 shareId、相对父路径、固定 UID 及父/workspace/payload 的 dev/ino；先持久化 prepared，再持久化完整载荷身份，才复制。完整身份前仅可删除已验证空目录，禁止递归未知内容。回收须重新授权并沿既有 FD walk 校验各级身份，只清本 Run 私有载荷，不扫描 workspace、不碰最终恢复目录。撤权/身份变化时保留 cleanup pending；进程已确认退出仍为 exited=true，可内部返回 cleanupPending，不能仅因后续清理未完成占用执行锁/定时额度。getRuntime 在恢复时须支持只有 runId 的上下文，不依赖当前 Task/Target 或持久化秘密。
-- [ ] **Step 4: 验证通过。** `acl_revoked_during_stage_fails_current_run`、`staging_cli_verification_share_one_budget`、`published_output_is_not_claimed_rolled_back_after_crash`、`raw_cli_diagnostics_never_leave_worker`；worker 和 CLI 对超过 Node 单次 timer 上限的剩余预算必须在触发时重查并分段重装，剩余为 0 才停止；用可控时钟测试，不把上限截短成产品时长限制。保持已有文件/空间/链接/跨文件系统回归。运行 operations/files/workflow/process 相关测试 PASS；Mac 不能冒称完成 Linux 文件闭环。
-- [ ] **Step 5: 提交。** `git commit -m "refactor: isolate backup and restore operations in workers"`。
+- [x] **Step 2: 运行失败测试。** `node scripts/build-native-helper.mjs`；`node --test proxmox-backup-operations.test.mjs proxmox-backup-files.test.mjs`，确认新 worker 操作入口 FAIL。
+- [x] **Step 3: 提取操作链。** 将原 workflow 的 CLI 私有 HOME/XDG/FD3、备份暂存、快照核对、恢复暂存及原子 publish 移到上述小模块，不重写已经验证的路径/链接/跨卷算法。秘密经 manager→supervisor→worker 私有管道后再进 CLI FD3；结果 IPC 只允许 RUN_DETAILS 与非秘密字段。每个 CLI 只拿当前 remainingMs，不重新获得 30 分钟。清理限定本 Run 私有目录；被硬停止的私有暂存由回收流程清理，不能删除用户共享或远端快照。 跨卷 publish 的私有载荷名可由 runId 派生，使用 workRoot 内 0600 非秘密 publication journal 记录 shareId、相对父路径、固定 UID 及父/workspace/payload 的 dev/ino；先持久化 prepared，再持久化完整载荷身份，才复制。完整身份前仅可删除已验证空目录，禁止递归未知内容。回收须重新授权并沿既有 FD walk 校验各级身份，只清本 Run 私有载荷，不扫描 workspace、不碰最终恢复目录。撤权/身份变化时保留 cleanup pending；进程已确认退出仍为 exited=true，可内部返回 cleanupPending，不能仅因后续清理未完成占用执行锁/定时额度。getRuntime 在恢复时须支持只有 runId 的上下文，不依赖当前 Task/Target 或持久化秘密。
+- [x] **Step 4: 验证通过。** `acl_revoked_during_stage_fails_current_run`、`staging_cli_verification_share_one_budget`、`published_output_is_not_claimed_rolled_back_after_crash`、`raw_cli_diagnostics_never_leave_worker`；worker 和 CLI 对超过 Node 单次 timer 上限的剩余预算必须在触发时重查并分段重装，剩余为 0 才停止；用可控时钟测试，不把上限截短成产品时长限制。保持已有文件/空间/链接/跨文件系统回归。运行 operations/files/workflow/process 相关测试 PASS；Mac 不能冒称完成 Linux 文件闭环。
+- [x] **Step 5: 提交。** `git commit -m "refactor: isolate backup and restore operations in workers"`。
 
 ## Task 7：统一执行器、整次预算与仅定时并发
 
@@ -199,7 +201,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes Tasks 1、4–6；Produces `createExecutor({store,cronAdapter,processes,shares,clock,monotonicNow})`，方法 `submit(request):Promise<Run>`、`configurationChanged({taskId?,targetId?}):Promise<void>`、`scheduleDisabled(taskId):Promise<void>`、`settingsChanged():Promise<void>`、`recover():Promise<void>`、`stop():Promise<void>`。submit 只等待受理事务和必要版本/身份校验，绝不等待 predecessor.exited 或本次 result；后台完成后再 settleRun。未绑定的无人值守请求失败本次并保留计划。 admitRun 的可信 options 可带 failureDetail（严格非秘密白名单），只形成 failed 终态且不触发 overlap；仅该路径允许未知 executionUid=null，序列/checkpoint/幂等/版本仍原子处理。有效首次 manual 即使预检失败也固定可信发起者，非法/过期请求不绑定。resolveTask 的可信 allowMissingCredential 选项只供失败受理取得 secret:null，不生成可执行计划。 admitRun 可带可信 requestedAt（原始接收 UTC，缺省兼容 now）和 expired（严格布尔，true 仅能强制 expired，不得以 false 绕过 UTC 截止）；now 为受理当前 UTC，原 deadline 保持，预检耗时/UTC 回拨后的 monotonic 耗尽均不得绑定或替换。submit 在任何 await 前捕获接收 UTC/monotonic；独立预检不占全局串行门，门内只做短状态和 store 事务。FIFO 使用已受理 Run 的 requestSeq，不要求未完成预检的请求占等待队列头。createStateStore({deferNativeRecovery:true}) 延迟 native 活动记录恢复，executor 唯一惰性 recover Promise 先确认全部 OS exited，再调用 store.recoverNativeRuns()；submit 等同一恢复结果，cleanupPending 不阻塞已确认退出。Task9 生产必须显式启用该选项并在就绪前 await。launch 错误的私有 error.exited=true 仅表示该 Run 明确无已释放子进程/既有活动 owner 或整组已证明退出；碰撞与无证明错误不能标安全退出，保持 stopping/锁/额度。 processes.launch(plan,{signal,remainingMs}={}) 的私有 signal 与剩余函数只供 manager 控制，不进入 worker JSON；整个启动阶段扣同一预算，在 spawn/A gate 前重查，payload 仅发新鲜数值。无子进程的上下文获取等待可取消；文件登记不得盲 race 后留下写入者与清理竞争；已有 child 取消沿真实退出证明收尾。claiming 是内存阶段，超时先记意图，领取结果回来后按真实 startedAt/状态选择合法终态并禁止过期再 launch。后台 Promise 失败须固定错误收敛，未证明退出仍保留锁。
 
-- [ ] **Step 1: 写失败测试。** `manual_bypasses_two_scheduled_slots` 断言两个定时 running 加一个不同 Task 手动 running，总进程 3、定时计数 2；`queue_time_reduces_launch_budget` 用 S=0、N=600000、U=1800000、等待120000，launch.remainingMs=480000；`replace_kills_now_then_waits_for_capacity` 占满定时额度且旧项为手动，立即调用 terminate，确认退出后新项仍 queued，submit 不等待名额。
+- [x] **Step 1: 写失败测试。** `manual_bypasses_two_scheduled_slots` 断言两个定时 running 加一个不同 Task 手动 running，总进程 3、定时计数 2；`queue_time_reduces_launch_budget` 用 S=0、N=600000、U=1800000、等待120000，launch.remainingMs=480000；`replace_kills_now_then_waits_for_capacity` 占满定时额度且旧项为手动，立即调用 terminate，确认退出后新项仍 queued，submit 不等待名额。
 
   ```js
   assert.equal(processHandles.length, 3);
@@ -207,10 +209,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.equal(delayedLaunch.remainingMs, 480000);
   assert.deepEqual(events.slice(0,2), ['old:terminate','new:queued']);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-executor.test.mjs`；使用可控 clock/monotonic 和进程 Handle fixture，新增行为 FAIL，不用真实睡眠跑 30 分钟。
-- [ ] **Step 3: 实现执行器。** deadline 取 S+min(U,N-S)，手动未启用计划取接收时刻+U，有计划按包含请求时刻的实际间隔取 min(U,I) 的持续时长，不截到下一自动时刻。接收时立截止、等待项也装超时监控；启动后以同一剩余预算覆盖整链，替换先停旧项后按自身 trigger 重新领取。定时只按 requestSeq FIFO，手动不设新全局额度；同一真实备份组/恢复目的地冲突使用有明确资源键的短时领取，返回 operation_busy，不变成全局串行锁。
-- [ ] **Step 4: 跑预算及竞态测试。** `clock_rollback_does_not_extend_budget` 采用 UTC 剩余与 monotonic 剩余的较小值；超过 Node 单次 timer 上限时分段装剩余计时，不能改成产品超时上限。补充缺 UID/凭据失败原子记录、不触替换、首次 manual 失败仍固定可信身份、冷启动未确认退出不终结 DB native 状态，以及 launch 安全错误与无证明错误两种锁/额度行为。 增加真实 store claim 完成但返回暂停时到期，以及慢 runtime 获取跨截止时禁止 spawn/释放操作的回归；新增异步边界用例按阶段展开。覆盖 `expired_before_start_does_not_kill_predecessor`、`skip_keeps_old_run`、`complete_vs_timeout_has_one_terminal_result`、`stop_failure_holds_lock_and_quota`、`limit_2_to_1_keeps_running`、`manual_crosses_next_slot_then_uses_overlap_policy`、`disable_cancels_only_unstarted_scheduled`、`different_tasks_do_not_share_global_busy`，Step 2 命令 PASS。
-- [ ] **Step 5: 提交。** `git commit -m "feat: separate run execution from scheduled concurrency"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-executor.test.mjs`；使用可控 clock/monotonic 和进程 Handle fixture，新增行为 FAIL，不用真实睡眠跑 30 分钟。
+- [x] **Step 3: 实现执行器。** deadline 取 S+min(U,N-S)，手动未启用计划取接收时刻+U，有计划按包含请求时刻的实际间隔取 min(U,I) 的持续时长，不截到下一自动时刻。接收时立截止、等待项也装超时监控；启动后以同一剩余预算覆盖整链，替换先停旧项后按自身 trigger 重新领取。定时只按 requestSeq FIFO，手动不设新全局额度；同一真实备份组/恢复目的地冲突使用有明确资源键的短时领取，返回 operation_busy，不变成全局串行锁。
+- [x] **Step 4: 跑预算及竞态测试。** `clock_rollback_does_not_extend_budget` 采用 UTC 剩余与 monotonic 剩余的较小值；超过 Node 单次 timer 上限时分段装剩余计时，不能改成产品超时上限。补充缺 UID/凭据失败原子记录、不触替换、首次 manual 失败仍固定可信身份、冷启动未确认退出不终结 DB native 状态，以及 launch 安全错误与无证明错误两种锁/额度行为。 增加真实 store claim 完成但返回暂停时到期，以及慢 runtime 获取跨截止时禁止 spawn/释放操作的回归；新增异步边界用例按阶段展开。覆盖 `expired_before_start_does_not_kill_predecessor`、`skip_keeps_old_run`、`complete_vs_timeout_has_one_terminal_result`、`stop_failure_holds_lock_and_quota`、`limit_2_to_1_keeps_running`、`manual_crosses_next_slot_then_uses_overlap_policy`、`disable_cancels_only_unstarted_scheduled`、`different_tasks_do_not_share_global_busy`，Step 2 命令 PASS。
+- [x] **Step 5: 提交。** `git commit -m "feat: separate run execution from scheduled concurrency"`。
 
 ## Task 8：独立 node-cron 调度进程与热更新
 
@@ -218,7 +220,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 **Interfaces:** Consumes Task 1 adapter、Task 7 submit；Produces `createSchedulerProcess({onTrigger,onError,spawn}):{start(tasks),sync(tasks),stop(),status()}`，tasks 仅含 id/type/schedule/scheduleRevision/execution.timeoutSeconds/checkpoint；消息为 `replace-config`、`trigger`（ExecutionRequest）、`accepted`（triggerKey/runId 或明确拒绝）。接收侧确认来自它实际创建的 IPC 端点，不暴露 HTTP 自动执行入口。
 
-- [ ] **Step 1: 写失败测试。** `scheduler_fires_other_tasks_while_worker_is_blocked` 把执行结果 Promise 永久挂起，多个到点消息仍准时提交；`scheduler_callback_does_not_await_execution_or_kill` 断言回调完成时 predecessor.exited/result 仍 pending；`hot_update_destroys_old_registration` 同一 Task 仅一份有效版本对象。
+- [x] **Step 1: 写失败测试。** `scheduler_fires_other_tasks_while_worker_is_blocked` 把执行结果 Promise 永久挂起，多个到点消息仍准时提交；`scheduler_callback_does_not_await_execution_or_kill` 断言回调完成时 predecessor.exited/result 仍 pending；`hot_update_destroys_old_registration` 同一 Task 仅一份有效版本对象。
 
   ```js
   assert.deepEqual(submitted.map(request=>request.taskId), ['task-a','task-b']);
@@ -226,10 +228,10 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
   assert.equal(registrations.filter(reg=>!reg.destroyed&&reg.taskId==='task-a').length, 1);
   assert.equal(JSON.stringify(submitted).includes(syntheticCredential), false);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-scheduler.test.mjs proxmox-backup-scheduler-integration.test.mjs`，新隔离 IPC 行为 FAIL。
-- [ ] **Step 3: 实现短调度回调。** fork 内仅注册启用 backup，使用 node-cron，不运行操作或等待执行结果。scheduledAt/triggeredAt 来自框架上下文；N 从同一 adapter 对 S 计算。显式配置 `maxRandomDelay:0`，不借 noOverlap 执行任务级冲突；missedExecutionTolerance 设为足够覆盖本次预算的框架容忍（固定 Number.MAX_SAFE_INTEGER，由框架仍按相邻间隔封顶），执行器以已定 deadline 拒绝过期，不新增 1 秒/60 秒业务阈值。IPC 发送失败明确记非秘密故障，不无限缓存触发，不把旧版本重新注册。
-- [ ] **Step 4: 验证消费与重启。** `restart_registers_only_future_occurrences`、`replayed_trigger_does_not_replace_itself`、`fold_repeated_hour_each_minute_runs_once`、`wall_clock_rollback_does_not_replay`：checkpoint 使用 UTC 高水位和同一计划版本的当地时刻高水位，不能仅比较“上一个 localKey 是否相等”。保存后 sync 新版本；关闭只 destroy 注册并通知执行器取消未启动自动项。调度子进程退出后管理层报告异常，以有界退避持续重新握手同步未来注册，不补跑宕机时段；不设每 start 仅重启一次的生命周期上限，最多一个重启 timer/child，退避上限30秒，健康稳定后重置，stop 必须取消待重启并防旧回调复活。每端点最多256个短受理在途为私有 IPC 资源边界，非执行并发/持久队列上限；溢出必须以固定 code 与 task/version/occurrence 明确报告，不静默丢弃、改 enabled 或缓存重试。运行 Step 2 命令 PASS。
-- [ ] **Step 5: 提交。** `git commit -m "feat: dispatch schedules from an isolated cron process"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-scheduler.test.mjs proxmox-backup-scheduler-integration.test.mjs`，新隔离 IPC 行为 FAIL。
+- [x] **Step 3: 实现短调度回调。** fork 内仅注册启用 backup，使用 node-cron，不运行操作或等待执行结果。scheduledAt/triggeredAt 来自框架上下文；N 从同一 adapter 对 S 计算。显式配置 `maxRandomDelay:0`，不借 noOverlap 执行任务级冲突；missedExecutionTolerance 设为足够覆盖本次预算的框架容忍（固定 Number.MAX_SAFE_INTEGER，由框架仍按相邻间隔封顶），执行器以已定 deadline 拒绝过期，不新增 1 秒/60 秒业务阈值。IPC 发送失败明确记非秘密故障，不无限缓存触发，不把旧版本重新注册。
+- [x] **Step 4: 验证消费与重启。** `restart_registers_only_future_occurrences`、`replayed_trigger_does_not_replace_itself`、`fold_repeated_hour_each_minute_runs_once`、`wall_clock_rollback_does_not_replay`：checkpoint 使用 UTC 高水位和同一计划版本的当地时刻高水位，不能仅比较“上一个 localKey 是否相等”。保存后 sync 新版本；关闭只 destroy 注册并通知执行器取消未启动自动项。调度子进程退出后管理层报告异常，以有界退避持续重新握手同步未来注册，不补跑宕机时段；不设每 start 仅重启一次的生命周期上限，最多一个重启 timer/child，退避上限30秒，健康稳定后重置，stop 必须取消待重启并防旧回调复活。每端点最多256个短受理在途为私有 IPC 资源边界，非执行并发/持久队列上限；溢出必须以固定 code 与 task/version/occurrence 明确报告，不静默丢弃、改 enabled 或缓存重试。运行 Step 2 命令 PASS。
+- [x] **Step 5: 提交。** `git commit -m "feat: dispatch schedules from an isolated cron process"`。
 
 ## Task 9：工作流、异步 API 与服务生命周期接线
 
@@ -245,7 +247,7 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,execution?}`；编辑 `/tasks/:id` 的 body `{name,targetId,config,execution?,expectedRevision}`，省略 execution 保留旧值；手动 `/tasks/:id/run` 与兼容 `/backup` 的 body `{expectedRevision}`。已有备份快照恢复 `/tasks/:sourceBackupTaskId/restore` 保持 body `{snapshot,archive,shareId,destination,expectedRevision}`，服务端将 shareId 映射为新 restore config.destinationShareId。重试则调用新 restore Task 的 `/run`；不再次调用源备份 Task 的 `/restore` 来冒充同 Task 重试。所有路径均在现有 PB_PREFIX+'/api' 下。
 
-- [ ] **Step 1: 写失败测试。** `accepted_manual_run_survives_http_disconnect` 返回前阻塞 worker，断言 HTTP 202 已收到且关闭页面不取消 Run；`restore_submission_creates_typed_owner` 断言返回新 restore Task 和其 Run、源 Task 历史未新增恢复；`enable_legacy_task_binds_current_trusted_uid_once`、`admin_b_triggers_task_as_uid_a`，CSRF 和可信网关头仍必须通过。
+- [x] **Step 1: 写失败测试。** `accepted_manual_run_survives_http_disconnect` 返回前阻塞 worker，断言 HTTP 202 已收到且关闭页面不取消 Run；`restore_submission_creates_typed_owner` 断言返回新 restore Task 和其 Run、源 Task 历史未新增恢复；`enable_legacy_task_binds_current_trusted_uid_once`、`admin_b_triggers_task_as_uid_a`，CSRF 和可信网关头仍必须通过。
 
   ```js
   assert.equal(response.status, 202);
@@ -254,10 +256,10 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
   assert.notEqual(response.body.task.id, sourceBackupTask.id);
   assert.equal(workerAbortedAfterClientClose, false);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-workflow-gateway.test.mjs proxmox-backup-gateway.test.mjs proxmox-backup-service.test.mjs`；新增异步受理/通用归属断言 FAIL。
-- [ ] **Step 3: 接线 API 与权限。** 新 `POST /api/tasks/:id/run`→202 `{run}`、`GET /api/tasks/:id/runs/:runId`→`{run}`、`GET/POST /api/settings`→`{scheduledConcurrency}`、`POST /api/scheduling/preview`（body `{schedule}`）→`{occurrences}`；预览复用 adapter，不绑定 UID、不创建 Run。现有 `/backup` 路径保留为 backup run 受理，`/restore`→202 `{task,run}`，snapshots 继续查询返回；计划保存 body 为 `{expectedRevision,schedule}`，新建/编辑使用 Task/config/execution。移除全局 exclusive/busy，仅保留短管理事务；目标测试/快照查询不占定时额度，也不阻塞调度。已接收执行不继承 HTTP res.close 的 abort；查询或未受理请求仍可取消。
-- [ ] **Step 4: 接线生命周期并验证。** start 先迁移、核对并回收受控进程、终结遗留项，再启动调度和监听就绪；停服务先拒绝新的手动/自动受理并停止派发，再停止/确认全部本应用执行组，最后关库；关闭单个 schedule 与停整个服务不能混用。替换当前 service 按全部 CLI 路径扫杀的逻辑，保持 control.sqlite、pidfile、Socket0600 及 package 用户。自动/手动共用 shares 当前 ACL；只查证已有账号生命周期 API 能力，不凭空新增禁用/UID 复用的产品规则。运行本任务测试及 `node --test proxmox-backup-workflow.test.mjs proxmox-backup-lifecycle.test.mjs` PASS。
-- [ ] **Step 5: 提交。** `git commit -m "feat: expose asynchronous task runs and scheduling settings"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-workflow-gateway.test.mjs proxmox-backup-gateway.test.mjs proxmox-backup-service.test.mjs`；新增异步受理/通用归属断言 FAIL。
+- [x] **Step 3: 接线 API 与权限。** 新 `POST /api/tasks/:id/run`→202 `{run}`、`GET /api/tasks/:id/runs/:runId`→`{run}`、`GET/POST /api/settings`→`{scheduledConcurrency}`、`POST /api/scheduling/preview`（body `{schedule}`）→`{occurrences}`；预览复用 adapter，不绑定 UID、不创建 Run。现有 `/backup` 路径保留为 backup run 受理，`/restore`→202 `{task,run}`，snapshots 继续查询返回；计划保存 body 为 `{expectedRevision,schedule}`，新建/编辑使用 Task/config/execution。移除全局 exclusive/busy，仅保留短管理事务；目标测试/快照查询不占定时额度，也不阻塞调度。已接收执行不继承 HTTP res.close 的 abort；查询或未受理请求仍可取消。
+- [x] **Step 4: 接线生命周期并验证。** start 先迁移、核对并回收受控进程、终结遗留项，再启动调度和监听就绪；停服务先拒绝新的手动/自动受理并停止派发，再停止/确认全部本应用执行组，最后关库；关闭单个 schedule 与停整个服务不能混用。替换当前 service 按全部 CLI 路径扫杀的逻辑，保持 control.sqlite、pidfile、Socket0600 及 package 用户。自动/手动共用 shares 当前 ACL；只查证已有账号生命周期 API 能力，不凭空新增禁用/UID 复用的产品规则。运行本任务测试及 `node --test proxmox-backup-workflow.test.mjs proxmox-backup-lifecycle.test.mjs` PASS。
+- [x] **Step 5: 提交。** `git commit -m "feat: expose asynchronous task runs and scheduling settings"`。
 
 ## Task 10：接入真实任务、定时配置及执行记录 UI
 
@@ -269,7 +271,7 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
 
 **Interfaces:** `ScheduleForm({task,disabled,onSave,onCancel})` 提交 Schedule；`ExecutionForm({task,disabled,onSave,onCancel})` 提交 ExecutionConfig；`SchedulingSettings({settings,onSave,disabled})` 提交 `{scheduledConcurrency}`。workflowRequest 保持签名并支持 202；UI 按 getRun/runs 刷新，不用前端定时触发备份。旧备用页面统一消费新数据或委托上述组件，不留另一套“只支持每日 / 定时不可用”逻辑。
 
-- [ ] **Step 1: 写失败测试。** `schedule_forms_emit_daily_weekly_monthly_or_raw_cron` 断言 monthDay=last/31、weekDays 和原始 6 段式；`timezone_defaults_to_browser_only_for_new_config` 不覆盖既有计划时区；`accepted_run_allows_other_manual_tasks` 不因一个 Run 正在执行全局锁死 UI；`restore_retry_uses_restore_task_id` 断言新 Run 沿用 restore Task，旧历史没有直接重跑按钮。
+- [x] **Step 1: 写失败测试。** `schedule_forms_emit_daily_weekly_monthly_or_raw_cron` 断言 monthDay=last/31、weekDays 和原始 6 段式；`timezone_defaults_to_browser_only_for_new_config` 不覆盖既有计划时区；`accepted_run_allows_other_manual_tasks` 不因一个 Run 正在执行全局锁死 UI；`restore_retry_uses_restore_task_id` 断言新 Run 沿用 restore Task，旧历史没有直接重跑按钮。
 
   ```js
   assert.equal(submittedSchedule.simple.monthDay, 'last');
@@ -277,10 +279,10 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
   assert.equal(submittedExecution.timeoutSeconds, 1800);
   assert.equal(otherTaskRunButton.disabled, false);
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test proxmox-backup-scheduling-ui.test.mjs proxmox-backup-app-ui.test.mjs proxmox-backup-automation-ui.test.mjs`，新组件/状态断言 FAIL。
-- [ ] **Step 3: 按批准 demo 接入。** 任务显示 backup/restore，详情有概览、定时设置（仅 backup）、执行设置、执行记录；30 分钟默认、skip/replace、固定 UID 只读、定时并发 1–8。Cron 语法错误由后端框架返回，前端不增自制 parser；预览时间由同一后端 adapter 给出，不造下一时刻。展示 scheduled/triggered/requested/started/deadline 的真实值，未开始显示“—”。执行状态用新枚举及中文原因，不把 HTTP 202 显示为成功完成。
-- [ ] **Step 4: 验证版本/权限/交互。** 保持脏草稿确认、目标/共享撤权处理和旧历史查看；依据服务端 Task 固定身份的执行检查解释结果，不用当前点击者 shares 列表偷偷替换执行 UID。Task 编辑、Target 编辑、计划启停与长 Run 同时存在时不误取消活动项，手动/定时计数分开。运行 Step 2、`node --test proxmox-backup-workflow-ui.test.mjs` 和 `npm run build` PASS，后续 Task 12 在真实构建页面验证 320px/1024px、键盘、HTTP/HTTPS。
-- [ ] **Step 5: 提交。** `git commit -m "feat: add typed task scheduling and run controls"`。
+- [x] **Step 2: 运行失败测试。** `node --test proxmox-backup-scheduling-ui.test.mjs proxmox-backup-app-ui.test.mjs proxmox-backup-automation-ui.test.mjs`，新组件/状态断言 FAIL。
+- [x] **Step 3: 按批准 demo 接入。** 任务显示 backup/restore，详情有概览、定时设置（仅 backup）、执行设置、执行记录；30 分钟默认、skip/replace、固定 UID 只读、定时并发 1–8。Cron 语法错误由后端框架返回，前端不增自制 parser；预览时间由同一后端 adapter 给出，不造下一时刻。展示 scheduled/triggered/requested/started/deadline 的真实值，未开始显示“—”。执行状态用新枚举及中文原因，不把 HTTP 202 显示为成功完成。
+- [x] **Step 4: 验证版本/权限/交互。** 保持脏草稿确认、目标/共享撤权处理和旧历史查看；依据服务端 Task 固定身份的执行检查解释结果，不用当前点击者 shares 列表偷偷替换执行 UID。Task 编辑、Target 编辑、计划启停与长 Run 同时存在时不误取消活动项，手动/定时计数分开。运行 Step 2、`node --test proxmox-backup-workflow-ui.test.mjs` 和 `npm run build` PASS，后续 Task 12 在真实构建页面验证 320px/1024px、键盘、HTTP/HTTPS。
+- [x] **Step 5: 提交。** `git commit -m "feat: add typed task scheduling and run controls"`。
 
 ## Task 11：实际 FPK 包含调度、worker、supervisor 与许可
 
@@ -288,7 +290,7 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
 
 **Interfaces:** 沿用 `bash scripts/build-proxmox-backup-fpk.sh /absolute/path/to/fnpack OUTPUT_DIR`、`bash scripts/check-integrated-fpk.sh TEST_FPK`；新增 `node scripts/check-proxmox-backup-packaged-runtime.mjs SERVER_DIR` 从实际抽包目录验证生产导入、依赖隔离、cron/native/service 合同。旧 browser 脚本仍用 tick/vault/同步200，更新由 Task12 负责；Task11 可显式 `PB_PACKAGE_ONLY=1` 运行仅包验证并明确浏览器尚未验证，默认 integrated 继续要求浏览器。Task12须恢复/验证默认完整 HTTP/HTTPS 链，最终 CI 不设置该只验证包的开关。只扩充包内文件/许可及可执行 ABI 验证，不更改真实 package 身份、端口/Socket、安装权限或版本发布策略。
 
-- [ ] **Step 1: 写失败测试。** `fpk_contains_every_scheduler_worker_module` 断言源模块集合完整；`fpk_contains_linux_pb_run_and_node_cron_isc` 检查 helper 是 Linux x86-64、0700、依赖精确版本与许可文本，不能用源码工作区 node_modules 补包内缺失。
+- [x] **Step 1: 写失败测试。** `fpk_contains_every_scheduler_worker_module` 断言源模块集合完整；`fpk_contains_linux_pb_run_and_node_cron_isc` 检查 helper 是 Linux x86-64、0700、依赖精确版本与许可文本，不能用源码工作区 node_modules 补包内缺失。
 
   ```js
   assert.equal(packagedCronVersion, '4.6.0');
@@ -296,18 +298,18 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
   assert.equal(packagedHelperMachine, 'x86-64');
   assert.equal(packagedCronLicense, 'ISC');
   ```
-- [ ] **Step 2: 运行失败测试。** `node --test scripts/check-proxmox-backup-fpk.test.mjs`；当前复制清单缺新模块/helper 应 FAIL。
-- [ ] **Step 3: 更新构建和抽包检查。** 显式列入 Task 1–9 新模块、bin/pb-run、`server/licenses/node-cron-ISC.txt`，许可从精确锁定的已安装包复制；保持 npm ci --omit=dev。包内 package.json 被现有脚本删除后仍验证 .mjs/依赖导入可用。service main 继续以 package 用户控制私有服务，启动/停止调用新的统一 lifecycle；不得保留旧 tick 或另一份独立定时 vault。早期 vault 若仍作为独立模块保留测试，生产不得调用它或删除用户文件。
-- [ ] **Step 4: 验证真实测试包。** Linux 下用已有官方 fnpack 构建到私有临时输出目录，运行现有抽包检查；确认新模块、node-cron 内部适配契约、native helper 都从抽出的 app/server 加载并 PASS。本任务不增加手工版本号、不签名、不推送或发布。
-- [ ] **Step 5: 提交。** `git commit -m "build: package scheduler workers and run supervisor"`。
+- [x] **Step 2: 运行失败测试。** `node --test scripts/check-proxmox-backup-fpk.test.mjs`；当前复制清单缺新模块/helper 应 FAIL。
+- [x] **Step 3: 更新构建和抽包检查。** 显式列入 Task 1–9 新模块、bin/pb-run、`server/licenses/node-cron-ISC.txt`，许可从精确锁定的已安装包复制；保持 npm ci --omit=dev。包内 package.json 被现有脚本删除后仍验证 .mjs/依赖导入可用。service main 继续以 package 用户控制私有服务，启动/停止调用新的统一 lifecycle；不得保留旧 tick 或另一份独立定时 vault。早期 vault 若仍作为独立模块保留测试，生产不得调用它或删除用户文件。
+- [x] **Step 4: 验证真实测试包。** Linux 下用已有官方 fnpack 构建到私有临时输出目录，运行现有抽包检查；确认新模块、node-cron 内部适配契约、native helper 都从抽出的 app/server 加载并 PASS。本任务不增加手工版本号、不签名、不推送或发布。
+- [x] **Step 5: 提交。** `git commit -m "build: package scheduler workers and run supervisor"`。
 
 ## Task 12：跨进程、构建 UI 与升级闭环验收
 
-**Files:** Create `scripts/check-proxmox-backup-scheduling.mjs`, `docs/application-scheduling-acceptance.md`; Modify `scripts/check-proxmox-backup-workflow-browser.mjs`, `.github/workflows/ci.yml`, `README.md`。必要时只修改本任务测出问题所属文件，不借验收扩产品范围。
+**Files:** Create `scripts/check-proxmox-backup-scheduling.mjs`, `docs/application-scheduling-acceptance.md`; Modify `scripts/check-proxmox-backup-workflow-browser.mjs`, `.github/workflows/ci.yml`, `README.md`，以及本计划和已批准的 scheduling design/data-model/schema-v2-draft 文档（只更新实现/隔离验收状态与实际模型一致性，不改已确认产品决策）；Modify `scripts/check-proxmox-backup-packaged-runtime.mjs`（修复已审查的 URL.pathname 对空格/中文路径编码错误，使用 fileURLToPath）。必要时只修改本任务测出问题所属文件，不借验收扩产品范围。
 
 **Interfaces:** 新命令 `node scripts/check-proxmox-backup-scheduling.mjs SERVER_DIR`；SERVER_DIR 为源码根或抽包 app/server，所有测试目标/源文件/数据库/进程都是脚本创建的合成数据。浏览器工具沿用 `PB_PLAYWRIGHT_MODULE`，支持已有 HTTP/HTTPS 参数。
 
-- [ ] **Step 1: 编写端到端失败用例。** `upgrade_then_schedule_backup_and_manual_restore` 从 v1 合成库升级，真实 node-cron 秒级触发、合成 CLI 备份、快照核对、独立 restore Task 恢复后逐文件摘要一致；`stop_or_crash_reaps_all_owned_processes` 杀掉合成网关，重启不重试/不补跑且旧进程全部消失；`manual_and_fifo_replace_share_budget` 在实际进程中复现额度、立即替换和等待过期。秒级规则只用于测试，不触真实 PBS。
+- [x] **Step 1: 编写端到端失败用例。** `upgrade_then_schedule_backup_and_manual_restore` 从 v1 合成库升级，真实 node-cron 秒级触发、合成 CLI 备份、快照核对、独立 restore Task 恢复后逐文件摘要一致；`stop_or_crash_reaps_all_owned_processes` 杀掉合成网关，重启不重试/不补跑且旧进程全部消失；`manual_and_fifo_replace_share_budget` 在实际进程中复现额度、立即替换和等待过期。秒级规则只用于测试，不触真实 PBS。
 
   ```js
   assert.deepEqual(restoredFileDigests, sourceFileDigests);
@@ -315,10 +317,10 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
   assert.equal(remainingOwnedProcesses.length, 0);
   assert.deepEqual(restartedRuns.filter(run=>run.triggerKey===missedTriggerKey), []);
   ```
-- [ ] **Step 2: 单独运行并确认验证有效。** `node scripts/check-proxmox-backup-scheduling.mjs "$PWD"`；临时注入未回收进程/错误截止的 fixture，脚本必须非零退出，再移除注入。测试 finally 限定清理自己的目录/进程，不要求真实 NAS 凭据。
-- [ ] **Step 3: 更新 CI 与构建浏览器闭环。** 继续 Node 22.13.0 / 22 矩阵、Linux 非 root 文件验收。新增脚本对源码与实际抽包各跑一次；浏览器场景验证简单/高级保存、月末/时区、202 状态刷新、固定 UID、restore Task、新旧历史、调低上限、手动额度外执行和草稿编辑。用可控引擎时钟测试 DST，不修改宿主时区/系统时钟，不把源码静态字符串测试当成浏览器验证。
-- [ ] **Step 4: 运行最终检查并记录证据。** `npm test`、`npm run build`、新 scheduling 脚本、既有 HTTP/HTTPS/跨卷浏览器脚本、测试 FPK 抽包验收均 PASS；`git diff --check` 无输出。验收文档记录版本、命令、真实 PASS/SKIP、迁移回滚与历史数量核对、进程回收证据和未测 NAS 范围。README 说明设置、同任务策略、超时从计划/请求起算、重启不补跑及升级后不支持旧版写 v2。
-- [ ] **Step 5: 提交并交付。** `git commit -m "test: verify scheduling migration and execution lifecycle"`。报告工作树状态与剩余真实环境验收边界；未经明确指令不推送、创建 Release、安装 NAS 或操作真实 PBS。
+- [x] **Step 2: 单独运行并确认验证有效。** `node scripts/check-proxmox-backup-scheduling.mjs "$PWD"`；临时注入未回收进程/错误截止的 fixture，脚本必须非零退出，再移除注入。测试 finally 限定清理自己的目录/进程，不要求真实 NAS 凭据。
+- [x] **Step 3: 更新 CI 与构建浏览器闭环。** 继续 Node 22.13.0 / 22 矩阵、Linux 非 root 文件验收。新增脚本对源码与实际抽包各跑一次；浏览器场景验证简单/高级保存、月末/时区、202 状态刷新、固定 UID、restore Task、新旧历史、调低上限、手动额度外执行和草稿编辑。用可控引擎时钟测试 DST，不修改宿主时区/系统时钟，不把源码静态字符串测试当成浏览器验证。
+- [x] **Step 4: 运行最终检查并记录证据。** `npm test`、`npm run build`、新 scheduling 脚本、既有 HTTP/HTTPS/跨卷浏览器脚本、测试 FPK 抽包验收均 PASS；`git diff --check` 无输出。验收文档记录版本、命令、真实 PASS/SKIP、迁移回滚与历史数量核对、进程回收证据和未测 NAS 范围。README 说明设置、同任务策略、超时从计划/请求起算、重启不补跑及升级后不支持旧版写 v2。
+- [x] **Step 5: 提交并交付。** `git commit -m "test: verify scheduling migration and execution lifecycle"`。报告工作树状态与剩余真实环境验收边界；未经明确指令不推送、创建 Release、安装 NAS 或操作真实 PBS。
 
 ## 实施前已核对的技术依据
 

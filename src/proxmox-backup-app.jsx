@@ -99,6 +99,7 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   async function saveTask(body){
     if(requestLock.current)return;requestLock.current=true;setBusy('save');
     const editing=panel.kind==='edit';
+    if(editing){const {type,...editable}=body;body=editable;}
     try{const result=await workflowRequest(editing?'tasks/'+encodeURIComponent(task.id):'tasks',{method:'POST',body:editing?{...body,expectedRevision:panel.expectedRevision??task.expectedRevision}:body,secure});setSelected(result.task.id);setDirty(false);setPanel(null);setSnapshots(null);const valid=await refresh({savedTask:result.task});if(valid){setSelected(result.task.id);setNotice(editing?'任务修改已保存，运行时将重新检查授权。':'任务已保存，尚未执行备份。');}}
     catch(error){if(!handleError(error)){if(error.code==='task_changed')await refresh();else setPanelError(error.code);}}
     finally{requestLock.current=false;if(mounted.current)setBusy('');}
@@ -127,7 +128,7 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   }
   async function saveConfiguration(kind,value,expectedRevision=task.expectedRevision){
     if(requestLock.current)return;requestLock.current=true;setBusy(kind);setPanelError('');
-    try{await workflowRequest(kind==='settings'?'settings':'tasks/'+encodeURIComponent(task.id)+(kind==='schedule'?'/schedule':''),{method:'POST',secure,body:kind==='settings'?value:kind==='schedule'?{schedule:value,expectedRevision}:{name:task.name,type:task.type,targetId:task.targetId,config:task.type==='backup'?{shareId:task.config.shareId,source:task.config.source}:task.config,execution:value,expectedRevision}});setDirty(false);setNotice('设置已保存；已开始执行保留原配置。');await refresh({force:true});setDraftGeneration(n=>n+1);}
+    try{await workflowRequest(kind==='settings'?'settings':'tasks/'+encodeURIComponent(task.id)+(kind==='schedule'?'/schedule':''),{method:'POST',secure,body:kind==='settings'?value:kind==='schedule'?{schedule:value,expectedRevision}:{name:task.name,targetId:task.targetId,config:task.type==='backup'?{shareId:task.config.shareId,source:task.config.source}:task.config,execution:value,expectedRevision}});setDirty(false);setNotice('设置已保存；已开始执行保留原配置。');await refresh({force:true});setDraftGeneration(n=>n+1);}
     catch(error){if(!handleError(error)){setPanelError(error.code);setNotice(workflowMessage(error.code));}}
     finally{requestLock.current=false;if(mounted.current)setBusy('');}
   }
