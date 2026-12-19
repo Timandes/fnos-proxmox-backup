@@ -113,3 +113,40 @@ test('failed metadata polling leaves unsaved form mounted and editable',async t=
  t.mock.method(globalThis,'fetch',async(url)=>{if(fail)throw new Error('offline');const path=url.replace('./api/','');const values={status:{},tasks:{tasks:[base]},shares:{shares:[]},targets:{targets:[{id:'target',revision:1,credentialConfigured:true}]},scheduling:{available:true},settings:{scheduledConcurrency:2}};return {ok:true,headers:{get:()=>null},json:async()=>values[path]??{runs:[]}};});
  const dom=await mount(BackupApp,{secure:true,embedded:false});try{await dom.click(button(dom.container,'执行设置'));await dom.change(dom.container.querySelector('[name="timeoutSeconds"]'),'3600');fail=true;await dom.click(button(dom.container,'刷新共享与任务'));assert.equal(dom.container.querySelector('[name="timeoutSeconds"]').value,'3600');assert(dom.container.textContent.includes('未保存草稿保留'));}finally{await dom.close();}
 });
+test('idle observer discovers a background Run and continues after its completion',async t=>{
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');let activeRuns=[],runRows=[],reads=0;const posts=[];
+ t.mock.method(globalThis,'fetch',async(url,options)=>{assert.equal(options.method,'GET');posts.push(options.method);const path=url.replace('./api/','');if(path==='tasks')reads++;const values={status:{},tasks:{tasks:[{...base,activeRuns}]},shares:{shares:[]},targets:{targets:[{id:'target',revision:1,credentialConfigured:true}]},scheduling:{available:true},settings:{scheduledConcurrency:2}};return {ok:true,headers:{get:()=>null},json:async()=>values[path]??{runs:runRows}};});
+ const dom=await mount(BackupApp,{secure:true,embedded:false});try{
+ assert(dom.container.textContent.includes('定时运行 0 / 2'));activeRuns=[{id:'background',taskId:'a',kind:'backup',trigger:'schedule',state:'running'}];runRows=activeRuns;
+ await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert(dom.container.textContent.includes('定时运行 1 / 2'),'idle page must discover server-side activity');
+ activeRuns=[];await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert(dom.container.textContent.includes('定时运行 0 / 2'));
+ activeRuns=[{id:'other',taskId:'a',kind:'backup',trigger:'manual',state:'running'}];await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert(dom.container.textContent.includes('手动运行 1'));assert(reads>=4);assert(posts.every(method=>method==='GET'));
+ }finally{await dom.close();}
+});
+test('restore draft survives shares-only query failure but closes on confirmed revocation',async t=>{
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');let shareMode='ok';const snapshot={snapshot:'host/gui-a/2030-01-01T00:00:00Z',archives:['data.pxar']};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{const path=url.replace('./api/','');if(path==='shares'&&shareMode==='fail')return {ok:false,json:async()=>({error:'authorization_unavailable'})};const values={status:{},tasks:{tasks:[{...base,activeRuns:[{id:'observed',taskId:'a',trigger:'manual',state:'running'}]}]},shares:{shares:shareMode==='revoked'?[]:[{id:'dest',label:'Restore destination',writable:true,readable:true}]},targets:{targets:[{id:'target',revision:1,credentialConfigured:true}]},scheduling:{available:true},settings:{scheduledConcurrency:2},'tasks/a/snapshots':{snapshots:[snapshot]}};return {ok:true,headers:{get:()=>null},json:async()=>values[path]??{runs:[]}};});
+ const dom=await mount(BackupApp,{secure:true,embedded:false});try{
+ await dom.click(button(dom.container,'快照与恢复'));await dom.click(button(dom.container,'读取快照'));await dom.submit(dom.container.querySelector('form'));await dom.click(button(dom.container,'恢复到新目录'));
+ await dom.change(dom.container.querySelector('[aria-label="快照归档"]'),'data.pxar');await dom.change(dom.container.querySelector('[aria-label="恢复目标共享"]'),'dest');await dom.change(dom.container.querySelector('[name="destination"]'),'unsaved-new-dir');
+ shareMode='fail';await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert.equal(dom.container.querySelector('[name="destination"]')?.value,'unsaved-new-dir','unknown shares must not revoke the draft');assert(dom.container.querySelector('[aria-label="恢复目标共享"]').textContent.includes('Restore destination'));
+ shareMode='revoked';await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert(!dom.container.querySelector('[name="destination"]'));assert(dom.container.textContent.includes('共享授权已撤回'));
+ }finally{await dom.close();}
+});
+test('alternate automation submits captured revision and resets baseline only after successful save',async t=>{
+ const {TaskAutomation}=await vite.ssrLoadModule('/src/proxmox-backup-automation.jsx');const posts=[];let update;
+ t.mock.method(globalThis,'fetch',async(url,options)=>{if(options.method==='POST'){const body=JSON.parse(options.body);posts.push(body);return {ok:true,json:async()=>({task:{...base,expectedRevision:'c'.repeat(64),schedule:body.schedule}})};}return {ok:true,json:async()=>url.endsWith('scheduling')?{available:true}:{runs:[]}};});
+ function Harness(){const [task,setTask]=React.useState(base);update=setTask;return React.createElement(TaskAutomation,{task,secure:true});}
+ const dom=await mount(Harness);try{
+ await dom.change(dom.container.querySelector('[name="timeZone"]'),'Europe/Berlin');await dom.flush(()=>update({...base,expectedRevision:'b'.repeat(64)}));await dom.submit(dom.container.querySelector('form'));assert.equal(posts[0].expectedRevision,base.expectedRevision);
+ await dom.submit(dom.container.querySelector('form'));assert.equal(posts[1].expectedRevision,'c'.repeat(64));assert.equal(dom.container.querySelector('[name="timeZone"]').value,'Europe/Berlin');
+ }finally{await dom.close();}
+});
+test('observer shares one in-flight metadata refresh and discards late responses after unmount',async t=>{
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');let statusReads=0,release;const pending=new Promise(resolve=>release=resolve);let delayed=false;
+ t.mock.method(globalThis,'fetch',async(url)=>{const path=url.replace('./api/','');if(path==='status'){statusReads++;if(delayed)await pending;}const values={status:{},tasks:{tasks:[base]},shares:{shares:[]},targets:{targets:[{id:'target',revision:1,credentialConfigured:true}]},scheduling:{available:true},settings:{scheduledConcurrency:2}};return {ok:true,headers:{get:()=>null},json:async()=>values[path]??{runs:[]}};});
+ const dom=await mount(BackupApp,{secure:true,embedded:false});let closed=false;try{
+ delayed=true;await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert.equal(statusReads,2);await dom.click(button(dom.container,'刷新共享与任务'));await dom.flush(()=>new Promise(resolve=>setTimeout(resolve,2600)));assert.equal(statusReads,2,'slow refresh must not accumulate background or manual requests');
+ await dom.close();closed=true;release();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(statusReads,2);
+ }finally{release();if(!closed)await dom.close();}
+});

@@ -34,6 +34,7 @@ export function ScheduleControls({task,disabled=false,secure,capability,onSave,o
 }
 
 export function TaskAutomation({task, disabled = false, secure, onRefresh}) {
+  const [savedBaseline,setSavedBaseline]=useState(null),[formGeneration,setFormGeneration]=useState(0);
   const [capability, setCapability] = useState(null);
   const [runs, setRuns] = useState([]);
   const [saving, setSaving] = useState(false);
@@ -79,15 +80,15 @@ export function TaskAutomation({task, disabled = false, secure, onRefresh}) {
     }
   }
 
-  async function changeSchedule(schedule) {
+  async function changeSchedule(schedule,expectedRevision) {
     if(!secure||disabled||saving)return;
     setSaving(true);
-    try{await workflowRequest(taskPath+'/schedule',{method:'POST',secure,body:{schedule,expectedRevision:task.expectedRevision}});setStatus('定时设置已保存。');await onRefresh?.();await refreshRuns();}
+    try{const result=await workflowRequest(taskPath+'/schedule',{method:'POST',secure,body:{schedule,expectedRevision}});setSavedBaseline(result.task);setFormGeneration(n=>n+1);setStatus('定时设置已保存。');await onRefresh?.();await refreshRuns();}
     catch(error){setStatus(workflowMessage(error.code));}finally{setSaving(false);}
   }
 
   return <section className="pb-task-automation" aria-label="任务定时与运行记录">
-    <ScheduleControls task={task} secure={secure} disabled={disabled || saving}
+    <ScheduleControls key={task.id+':'+formGeneration} task={savedBaseline?.id===task.id?savedBaseline:task} secure={secure} disabled={disabled || saving}
       capability={capability} onSave={changeSchedule} />
     <p role="status" aria-live="polite">{status}</p>
     <button type="button" disabled={historyBusy || saving} onClick={refreshRuns}>刷新运行记录</button>

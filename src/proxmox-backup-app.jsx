@@ -25,9 +25,9 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   const [filter,setFilter]=useState('all'),[page,setPage]=useState('tasks'),[tab,setTab]=useState('overview'),[loading,setLoading]=useState(true),[loadError,setLoadError]=useState(''),[shareError,setShareError]=useState(''),[denied,setDenied]=useState('');
   const [busy,setBusy]=useState(''),[panel,setPanel]=useState(null),[dirty,setDirty]=useState(false),[confirm,setConfirm]=useState(false),[notice,setNotice]=useState(''),[panelError,setPanelError]=useState('');
   const [snapshots,setSnapshots]=useState(null),[history,setHistory]=useState([]),[historyLoading,setHistoryLoading]=useState(false),[historyError,setHistoryError]=useState(''),[revision,setRevision]=useState(0);
-  const state=useRef({}),sequence=useRef(0),pending=useRef(null),mounted=useRef(true),requestLock=useRef(false);const narrow=useNarrow();
+  const state=useRef({}),sequence=useRef(0),pending=useRef(null),mounted=useRef(true),requestLock=useRef(false),refreshInFlight=useRef(null);const narrow=useNarrow();
   state.current={data,selectedId,panel,dirty};
-  const task=data.tasks.find(t=>t.id===selectedId),running=allRuns.some(liveRun),disabled=!!busy||loading;
+  const task=data.tasks.find(t=>t.id===selectedId),disabled=!!busy||loading;
   const counts=runCounts(allRuns);
   const secure=originAllowed&&!data.readOnly;
   const target=data.targets.find(a=>a.id===task?.targetId),panelTarget=data.targets.find(a=>a.id===panel?.targetId);
@@ -35,7 +35,14 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   const fileDisabled=disabled||!secure||!canReadSource(task,data.shares)||!target?.credentialConfigured;
   function invalidateIdentity(code){sequence.current++;setDenied(code);setLoading(false);setNotice('');setPanelError('');setData({tasks:[],targets:[],shares:[],cli:null,capability:null});setPanel(null);setDirty(false);setSnapshots(null);setHistory([]);setSelected('');setConfirm(false);pending.current=null;}
   function handleError(error){if(adminErrors.has(error.code)){invalidateIdentity(error.code);return true;}return false;}
-  async function refresh({announce=false,savedTask=null,deletedTaskId=null,savedTarget=null}={}){
+  function refresh(options={}){
+    if(!mounted.current)return Promise.resolve(false);
+    if(refreshInFlight.current){return options.force||options.savedTask||options.deletedTaskId||options.savedTarget?refreshInFlight.current.then(()=>refresh(options)):refreshInFlight.current;}
+    const operation=refreshNow(options);refreshInFlight.current=operation;
+    operation.finally(()=>{if(refreshInFlight.current===operation)refreshInFlight.current=null;});
+    return operation;
+  }
+  async function refreshNow({announce=false,savedTask=null,deletedTaskId=null,savedTarget=null}={}){
     const token=++sequence.current;
     try{
       const status=await workflowRequest('status');
@@ -50,29 +57,35 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
       if(!tasks.every(t=>targetsResult.value.targets.some(a=>a.id===t.targetId&&a.revision===t.targetRevision)))throw {code:'metadata_changed'};
       const previous=state.current;
       const merge=mergeMetadata(previous.data.tasks,tasks,previous.selectedId);
-      const freshShares=sharesResult.status==='fulfilled'?sharesResult.value.shares:[];
+      const sharesKnown=sharesResult.status==='fulfilled';
+      const freshShares=sharesKnown?sharesResult.value.shares:previous.data.shares;
       const freshTask=tasks.find(t=>t.id===previous.selectedId);
       const filePanel=['backup','snapshots','restore','schedule'].includes(previous.panel?.kind);
-      const sourceRevoked=filePanel&&!canReadSource(freshTask,freshShares);
-      const targetRevoked=previous.panel?.kind==='restore'&&previous.panel.restoreShareId&&!freshShares.some(s=>s.id===previous.panel.restoreShareId&&s.writable);
+      const sourceRevoked=sharesKnown&&filePanel&&!canReadSource(freshTask,freshShares);
+      const targetRevoked=sharesKnown&&previous.panel?.kind==='restore'&&previous.panel.restoreShareId&&!freshShares.some(s=>s.id===previous.panel.restoreShareId&&s.writable);
       setSelected(merge.selectedId);setDenied('');setLoadError('');
       setShareError(sharesResult.status==='rejected'?sharesResult.reason.code:'');
-      setData({tasks,targets:targetsResult.value.targets,shares:sharesResult.status==='fulfilled'?sharesResult.value.shares:[],cli:status.cli,readOnly:status.mode==='demo',capability:schedulingResult.status==='fulfilled'?schedulingResult.value:{available:false}});
+      setData({tasks,targets:targetsResult.value.targets,shares:freshShares,cli:status.cli,readOnly:status.mode==='demo',capability:schedulingResult.status==='fulfilled'?schedulingResult.value:{available:false}});
       const previousTarget=previous.data.targets.find(a=>a.id===previous.panel?.targetId),freshTarget=targetsResult.value.targets.find(a=>a.id===previous.panel?.targetId);
       const targetInvalidated=!!previousTarget&&previousTarget.revision!==freshTarget?.revision;
-      if(merge.invalidated||targetInvalidated){setSnapshots(null);if(previous.dirty){setNotice('任务配置已更新；未保存草稿保留，提交时将核验旧版本，请取消后重新打开以载入新配置。');}else {setPanel(null);setDirty(false);setNotice('任务配置已更新，请重新打开操作。');}}
-      else if(sourceRevoked||targetRevoked){setPanel(null);setDirty(false);setSnapshots(null);setNotice('所选任务的共享授权已撤回，操作已关闭。');}
+      if(sourceRevoked||targetRevoked){setPanel(null);setDirty(false);setSnapshots(null);setNotice('所选任务的共享授权已撤回，操作已关闭。');}
+      else if(merge.invalidated||targetInvalidated){setSnapshots(null);if(previous.dirty){setNotice('任务配置已更新；未保存草稿保留，提交时将核验旧版本，请取消后重新打开以载入新配置。');}else {setPanel(null);setDirty(false);setNotice('任务配置已更新，请重新打开操作。');}}
+      else if(!sharesKnown)setNotice('共享授权查询暂不可用，未保存草稿和上次共享列表保留；执行时由服务端重新核验授权。');
       else if(announce)setNotice('已刷新共享授权与任务状态。');
       const ownChange=savedTarget&&targetsResult.value.targets.some(a=>a.id===savedTarget.id&&a.revision===savedTarget.revision)||deletedTaskId===previous.selectedId&&!freshTask||savedTask&&taskRevision(tasks.find(t=>t.id===savedTask.id))===taskRevision(savedTask);
       setAllRuns(tasks.flatMap(t=>t.activeRuns??[]));
       const [settingsResult]=await Promise.allSettled([workflowRequest('settings')]);
-      if(mounted.current&&token===sequence.current){if(settingsResult.status==='fulfilled')setSettings(settingsResult.value);}
+      if(!mounted.current||token!==sequence.current)return false;
+      if(settingsResult.status==='fulfilled')setSettings(settingsResult.value);
       setRevision(n=>n+1);return (!merge.invalidated&&!targetInvalidated||ownChange)&&!sourceRevoked&&!targetRevoked;
     }catch(error){if(mounted.current&&token===sequence.current){if(!handleError(error)){if(state.current.dirty)setNotice('状态刷新失败，未保存草稿保留。'+workflowMessage(error.code??'transport_failed'));else {setLoadError(error.code??'transport_failed');setPanel(null);setDirty(false);setSnapshots(null);}}}return false;
     }finally{if(mounted.current&&token===sequence.current)setLoading(false);}
   }
   useEffect(()=>{mounted.current=true;refresh();return()=>{mounted.current=false;sequence.current++;};},[]);
-  useEffect(()=>{if(!running||busy)return;const timer=setInterval(()=>refresh(),2500);return()=>clearInterval(timer);},[running,busy]);
+  useEffect(()=>{if(denied)return;let active=true,timer;
+    async function observe(){try{if(!requestLock.current)await refresh();}finally{if(active)timer=setTimeout(observe,2500);}}
+    timer=setTimeout(observe,2500);return()=>{active=false;clearTimeout(timer);};
+  },[denied]);
   useEffect(()=>{if(!dirty)return;const leave=e=>{e.preventDefault();e.returnValue='';};window.addEventListener('beforeunload',leave);return()=>window.removeEventListener('beforeunload',leave);},[dirty]);
   useEffect(()=>{
     let active=true;setHistory([]);setHistoryError('');if(!selectedId||denied||loadError)return;
@@ -107,14 +120,14 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
         requestLock.current=false;setBusy('');
         setPanel(null);setNotice('执行请求已受理，最终结果请查看执行记录。');
         if(result.task)setSelected(result.task.id);
-        void refresh().then(()=>{if(mounted.current&&result.task)setSelected(result.task.id);});
+        void refresh({force:true}).then(()=>{if(mounted.current&&result.task)setSelected(result.task.id);});
       }
     }catch(error){if(mounted.current&&!handleError(error)){const valid=await refresh();if(valid)setPanel({kind:'result',operation:kind,ok:false,code:error.code,restore:kind==='restore'?{snapshot:oldPanel.snapshot,body}:null});}}
     finally{requestLock.current=false;if(mounted.current)setBusy('');}
   }
   async function saveConfiguration(kind,value,expectedRevision=task.expectedRevision){
     if(requestLock.current)return;requestLock.current=true;setBusy(kind);setPanelError('');
-    try{await workflowRequest(kind==='settings'?'settings':'tasks/'+encodeURIComponent(task.id)+(kind==='schedule'?'/schedule':''),{method:'POST',secure,body:kind==='settings'?value:kind==='schedule'?{schedule:value,expectedRevision}:{name:task.name,type:task.type,targetId:task.targetId,config:task.type==='backup'?{shareId:task.config.shareId,source:task.config.source}:task.config,execution:value,expectedRevision}});setDirty(false);setNotice('设置已保存；已开始执行保留原配置。');await refresh();setDraftGeneration(n=>n+1);}
+    try{await workflowRequest(kind==='settings'?'settings':'tasks/'+encodeURIComponent(task.id)+(kind==='schedule'?'/schedule':''),{method:'POST',secure,body:kind==='settings'?value:kind==='schedule'?{schedule:value,expectedRevision}:{name:task.name,type:task.type,targetId:task.targetId,config:task.type==='backup'?{shareId:task.config.shareId,source:task.config.source}:task.config,execution:value,expectedRevision}});setDirty(false);setNotice('设置已保存；已开始执行保留原配置。');await refresh({force:true});setDraftGeneration(n=>n+1);}
     catch(error){if(!handleError(error)){setPanelError(error.code);setNotice(workflowMessage(error.code));}}
     finally{requestLock.current=false;if(mounted.current)setBusy('');}
   }
