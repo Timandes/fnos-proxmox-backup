@@ -150,3 +150,24 @@ test('observer shares one in-flight metadata refresh and discards late responses
  await dom.close();closed=true;release();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(statusReads,2);
  }finally{release();if(!closed)await dom.close();}
 });
+test('alternate automation starts a fresh Task session when returning with latest metadata',async t=>{
+ const {TaskAutomation}=await vite.ssrLoadModule('/src/proxmox-backup-automation.jsx');const posts=[];let update;
+ const taskB={...base,id:'b',name:'Backup B',expectedRevision:'b'.repeat(64)};
+ const latestA={...base,expectedRevision:'d'.repeat(64),schedule:{enabled:true,mode:'simple',timeZone:'Asia/Tokyo',simple:{frequency:'daily',time:'04:00'}}};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{if(options.method==='POST'){const body=JSON.parse(options.body);posts.push(body);return {ok:true,json:async()=>({task:{...base,expectedRevision:'c'.repeat(64),schedule:body.schedule}})};}return {ok:true,json:async()=>url.endsWith('scheduling')?{available:true}:{runs:[]}};});
+ function Harness(){const [task,setTask]=React.useState(base);update=setTask;return React.createElement(TaskAutomation,{task,secure:true});}
+ const dom=await mount(Harness);try{
+ await dom.change(dom.container.querySelector('[name="timeZone"]'),'Europe/Berlin');await dom.submit(dom.container.querySelector('form'));
+ await dom.flush(()=>update(taskB));await dom.flush(()=>update(latestA));assert.equal(dom.container.querySelector('[name="timeZone"]').value,'Asia/Tokyo');
+ await dom.submit(dom.container.querySelector('form'));assert.equal(posts[1].expectedRevision,latestA.expectedRevision);assert.equal(posts[1].schedule.timeZone,'Asia/Tokyo');
+ }finally{await dom.close();}
+});
+test('late save response from departed Task cannot reset the new Task draft',async t=>{
+ const {TaskAutomation}=await vite.ssrLoadModule('/src/proxmox-backup-automation.jsx');let update,release,refreshes=0;const pending=new Promise(resolve=>release=resolve);
+ t.mock.method(globalThis,'fetch',async(url,options)=>{if(options.method==='POST'){const body=JSON.parse(options.body);await pending;return {ok:true,json:async()=>({task:{...base,expectedRevision:'c'.repeat(64),schedule:body.schedule}})};}return {ok:true,json:async()=>url.endsWith('scheduling')?{available:true}:{runs:[]}};});
+ function Harness(){const [task,setTask]=React.useState(base);update=setTask;return React.createElement(TaskAutomation,{task,secure:true,onRefresh:()=>{refreshes++;}});}
+ const dom=await mount(Harness);try{
+ await dom.submit(dom.container.querySelector('form'));await dom.flush(()=>update({...base,id:'b',name:'Backup B'}));await dom.change(dom.container.querySelector('[name="timeZone"]'),'America/New_York');
+ await dom.flush(()=>release());assert.equal(dom.container.querySelector('[name="timeZone"]').value,'America/New_York');assert.equal(refreshes,0,'departed editing session must not refresh the new Task');
+ }finally{release();await dom.close();}
+});

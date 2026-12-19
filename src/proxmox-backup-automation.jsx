@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {ScheduleForm} from './proxmox-backup-schedule-form.jsx';
 import {workflowMessage, workflowRequest, workflowState} from './proxmox-backup-workflow-api.mjs';
 
@@ -33,7 +33,11 @@ export function ScheduleControls({task,disabled=false,secure,capability,onSave,o
  return <section className="pb-schedule-controls"><h4>定时设置</h4>{capability?.errors?.filter(e=>!e.taskId||e.taskId===task.id).map((e,i)=><p role="status" key={i}>{workflowMessage(e.code)}</p>)}{!secure?<p role="alert">当前页面来源不可用，请从飞牛桌面重新打开应用。</p>:<><ScheduleForm task={task} disabled={disabled} secure={secure} onSave={onSave} onCancel={onCancel} onDirty={onDirty}/>{capability?.available===false&&<p role="status">{workflowMessage('schedule_unavailable')}</p>}</>}</section>;
 }
 
-export function TaskAutomation({task, disabled = false, secure, onRefresh}) {
+export function TaskAutomation(props){return <TaskAutomationSession key={props.task.id} {...props}/>;}
+
+function TaskAutomationSession({task, disabled = false, secure, onRefresh}) {
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   const [savedBaseline,setSavedBaseline]=useState(null),[formGeneration,setFormGeneration]=useState(0);
   const [capability, setCapability] = useState(null);
   const [runs, setRuns] = useState([]);
@@ -72,19 +76,19 @@ export function TaskAutomation({task, disabled = false, secure, onRefresh}) {
     setHistoryBusy(true);
     try {
       const result = await workflowRequest(taskPath + '/runs');
-      setRuns(Array.isArray(result?.runs) ? result.runs : []);
+      if(mounted.current)setRuns(Array.isArray(result?.runs) ? result.runs : []);
     } catch (error) {
-      setStatus(workflowMessage(error.code));
+      if(mounted.current)setStatus(workflowMessage(error.code));
     } finally {
-      setHistoryBusy(false);
+      if(mounted.current)setHistoryBusy(false);
     }
   }
 
   async function changeSchedule(schedule,expectedRevision) {
     if(!secure||disabled||saving)return;
     setSaving(true);
-    try{const result=await workflowRequest(taskPath+'/schedule',{method:'POST',secure,body:{schedule,expectedRevision}});setSavedBaseline(result.task);setFormGeneration(n=>n+1);setStatus('定时设置已保存。');await onRefresh?.();await refreshRuns();}
-    catch(error){setStatus(workflowMessage(error.code));}finally{setSaving(false);}
+    try{const result=await workflowRequest(taskPath+'/schedule',{method:'POST',secure,body:{schedule,expectedRevision}});if(!mounted.current)return;setSavedBaseline(result.task);setFormGeneration(n=>n+1);setStatus('定时设置已保存。');await onRefresh?.();if(mounted.current)await refreshRuns();}
+    catch(error){if(mounted.current)setStatus(workflowMessage(error.code));}finally{if(mounted.current)setSaving(false);}
   }
 
   return <section className="pb-task-automation" aria-label="任务定时与运行记录">
