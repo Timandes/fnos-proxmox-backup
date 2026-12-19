@@ -155,7 +155,7 @@ test('bridge updates preserve original acceptance sequence and deadline and reje
 
 test('canonical schedule enables without a manual success and rejects invalid stored metadata',async t=>{
  const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask({type:'backup',name:'Typed',targetId:a.id,config:{shareId:'fixture',source:''}});
- const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};const saved=await store.saveSchedule(task.id,schedule);assert.equal(saved.schedule.enabled,true);assert.equal(saved.executionUid,null);
+ const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};const saved=await store.saveSchedule(task.id,schedule,{executionUid:0});assert.equal(saved.schedule.enabled,true);assert.equal(saved.executionUid,0);
  await store.close();const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));db.prepare('UPDATE tasks SET schedule=?').run('{"enabled":true,"mode":"cron","timeZone":"invalid","expression":"0 2 * * *"}');db.close();
  const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());await assert.rejects(reopened.init(),{code:'storage_unavailable'});
 });
@@ -178,7 +178,7 @@ test('editing enabled task and target execution settings preserves the schedule 
  const {store}=await fixture(t),a=await store.createTarget({...metadata,secret});
  const task=await store.createTask({name:'Enabled',type:'backup',targetId:a.id,config:{shareId:'fixture',source:'docs'}});
  const schedule={enabled:true,mode:'simple',timeZone:'Asia/Shanghai',simple:{frequency:'weekly',time:'02:30',weekDays:[1,5]}};
- await store.saveSchedule(task.id,schedule);let current=(await store.listTasks({canonical:true}))[0],key=(await store.resolveTask(task.id)).configurationKey;
+ await store.saveSchedule(task.id,schedule,{executionUid:0});let current=(await store.listTasks({canonical:true}))[0],key=(await store.resolveTask(task.id)).configurationKey;
  const scheduleRevision=current.scheduleRevision;
  for(const patch of [{config:{shareId:'fixture',source:'changed'}},{execution:{timeoutSeconds:60,overlapPolicy:'replace'}}]){
   const before=current;await store.updateTask(task.id,{name:current.name,targetId:current.targetId,config:{shareId:current.config.shareId,source:current.config.source},...patch,expectedRevision:current.expectedRevision});current=(await store.listTasks({canonical:true}))[0];
@@ -196,7 +196,7 @@ test('editing enabled task and target execution settings preserves the schedule 
 test('target connection and credential edits keep referenced enabled schedules',async t=>{
  for(const patch of [{host:'changed.example.test'},{secret:'synthetic-rotated-secret'}])await t.test(Object.keys(patch)[0],async t=>{
   const {store}=await fixture(t),target=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(target.id));const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};
-  await store.saveSchedule(task.id,schedule);const before=(await store.listTasks({canonical:true}))[0];const updated=await store.updateTarget(target.id,{...metadata,...patch,expectedRevision:target.revision}),after=(await store.listTasks({canonical:true}))[0];
+  await store.saveSchedule(task.id,schedule,{executionUid:0});const before=(await store.listTasks({canonical:true}))[0];const updated=await store.updateTarget(target.id,{...metadata,...patch,expectedRevision:target.revision}),after=(await store.listTasks({canonical:true}))[0];
   assert.deepEqual(after.schedule,schedule);assert.equal(after.scheduleRevision,before.scheduleRevision);assert.equal(updated.executionRevision,target.executionRevision+1);assert.notEqual(after.expectedRevision,before.expectedRevision);
  });
 });

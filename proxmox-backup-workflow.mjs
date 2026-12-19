@@ -173,7 +173,7 @@ export function createWorkflow({stateDir,tempDir,cliPath,shares,ensureCli=async(
    if(target.authMethod!=='token'||!target.namespace||(await store.listTasks()).some(other=>other.id!==id&&all.some(a=>a.id===other.targetId&&a.host===target.host&&a.port===target.port&&a.tokenId===target.tokenId)))fail('token_scope_unverified',403);
    const execution=virtual(task,target);if(!parseConnection({...execution.connection,secret:body.secret}))fail('invalid_connection');
    await credentials.put(binding(execution,uid),body.secret);
-   try{return await store.saveSchedule(id,{...schedule,ownerUid:uid,nextRunAt:nextOccurrence(schedule,clock())});}catch(e){await credentials.remove(id).catch(()=>{});throw e;}
+   try{return await store.saveSchedule(id,{...schedule,ownerUid:uid,nextRunAt:nextOccurrence(schedule,clock())},{executionUid:uid,expectedRevision:body.expectedRevision});}catch(e){await credentials.remove(id).catch(()=>{});throw e;}
   });},
   async tick(){
    if(ticking||stopped)return;ticking=true;

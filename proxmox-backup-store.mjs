@@ -8,6 +8,7 @@ import {fail,validateTarget,validateTask,validateStoredRun,executionKey,taskExpe
 import {nextOccurrence,parseSchedule} from './proxmox-backup-schedule.mjs';
 import {readLegacyState} from './proxmox-backup-migration.mjs';
 
+import {createRunStore} from './proxmox-backup-run-store.mjs';
 import {schema,writeRun} from './proxmox-backup-schema.mjs';
 import {upgradeStore,insertTask,normalizeLegacyTask,recoverRun,checkIntegrity} from './proxmox-backup-store-upgrade.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
@@ -66,7 +67,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
     }
     const r=validateStoredRun(input,{taskType:task.type,legacy:migration});writeRun(database,r);
     if(!migration)database.prepare("UPDATE metadata SET value=max(value,?) WHERE key='run_sequence'").run(r.requestSeq);
-    if(!migration)database.prepare('DELETE FROM runs WHERE id IN (SELECT id FROM runs ORDER BY COALESCE(requested_at,started_at) DESC,id DESC LIMIT -1 OFFSET ?)').run(historyLimit);
+    if(!migration)database.prepare("DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE state NOT IN ('queued','running','stopping') ORDER BY COALESCE(requested_at,started_at) DESC,id DESC LIMIT -1 OFFSET ?)").run(historyLimit);
     return r;
   }
   async function init(){
@@ -120,13 +121,16 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
   async function access(fn){await init();try{await checkFiles();const result=fn();await checkFiles();return copy(result);}catch(e){if(e.code)throw e;fail('storage_unavailable',503);}}
   const targetVersion=(t,v)=>{if(v!==t.revision)fail('target_changed',409);};
   const taskVersion=(t,v)=>{if(v!==undefined&&v!==taskExpected(t,targetRow(t.targetId))&&v!==taskExpected({...t,schedule:t.type==='backup'?(t.schedule??{enabled:false}):t.schedule},targetRow(t.targetId)))fail('task_changed',409);};
+  const runStore=createRunStore({db:()=>database,access,transaction,taskRow,targetRow,taskVersion,publicTask,clock});
   return {
+    ...runStore.methods,
     init,
     async close(){if(closed)return;closed=true;try{await initializing;}catch{}database?.close();database=undefined;await directoryHandle?.close();directoryHandle=undefined;},
     listTargets:()=>access(()=>database.prepare('SELECT id FROM targets ORDER BY rowid').all().map(r=>publicTarget(targetRow(r.id)))),
     createTarget:body=>access(()=>transaction(()=>{if(database.prepare('SELECT count(*) AS n FROM targets').get().n>=1000)fail('size_limit',413);const t={id:randomUUID(),...validateTarget(body),revision:1,executionRevision:1};putTarget(t);return publicTarget(t);})),
     updateTarget:(id,body)=>access(()=>transaction(()=>{targetVersion(targetRow(id),body.expectedRevision);const old=targetRow(id,true);const next=validateTarget(body,{old}),changed=JSON.stringify(next.connection)!==JSON.stringify(old.connection)||next.secret!==old.secret;
       database.prepare('UPDATE targets SET name=?,connection=?,secret=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(next.name,JSON.stringify(next.connection),next.secret,changed?1:0,id);
+      if(changed)for(const row of database.prepare('SELECT id FROM tasks WHERE target_id=?').all(id))runStore.cancelQueuedSync({taskId:row.id});
       return publicTarget(targetRow(id));})),
     deleteTarget:(id,revision)=>access(()=>transaction(()=>{const t=targetRow(id);targetVersion(t,revision);const refs=database.prepare('SELECT id,name FROM tasks WHERE target_id=?').all(id);if(refs.length)throw Object.assign(new Error('target_in_use'),{code:'target_in_use',status:409,tasks:refs});database.prepare('DELETE FROM targets WHERE id=?').run(id);return {deleted:true};})),
     resolveTarget:id=>access(()=>{const t=targetRow(id,true);if(typeof t.secret!=='string')fail('credential_missing',409);return {target:publicTarget(t),secret:t.secret};}),
@@ -141,20 +145,23 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
       const config={...t.config,...(t.type==='backup'?{backupId:old.config.backupId,archive:old.config.archive}:{})};targetRow(t.targetId);
       const changed=JSON.stringify(config)!==JSON.stringify(old.config)||t.targetId!==old.targetId||JSON.stringify(t.execution)!==JSON.stringify(old.execution);
       database.prepare('UPDATE tasks SET name=?,config=?,target_id=?,execution=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(t.name,JSON.stringify(config),t.targetId,JSON.stringify(t.execution),changed?1:0,id);
+      if(changed)runStore.cancelQueuedSync({taskId:id});
       return publicTask(taskRow(id));})),
     resolveTask:(id,options)=>access(()=>{const t=taskRow(id),a=targetRow(t.targetId,true);if(typeof a.secret!=='string')fail('credential_missing',409);return {task:publicTask(t,options),target:publicTarget(a),secret:a.secret,configurationKey:executionKey(t,a)};}),
-    deleteTask:(id,revision)=>access(()=>transaction(()=>{const t=taskRow(id);taskVersion(t,revision);if(runRows(id).some(r=>r.state==='running'))fail('operation_busy',409);database.prepare('DELETE FROM tasks WHERE id=?').run(id);return {deleted:true};})),
+    deleteTask:(id,revision)=>access(()=>transaction(()=>{const t=taskRow(id);taskVersion(t,revision);if(runRows(id).some(r=>['queued','running','stopping'].includes(r.state)))fail('operation_busy',409);database.prepare('DELETE FROM tasks WHERE id=?').run(id);return {deleted:true};})),
     listRuns:id=>access(()=>{taskRow(id);return runRows(id);}),
     upsertRun:run=>access(()=>transaction(()=>putRun(run))),
-    deleteRun:(taskId,id,revision)=>access(()=>transaction(()=>{const t=taskRow(taskId);taskVersion(t,revision);const r=runRows(taskId).find(r=>r.id===id);if(!r)fail('run_not_found',404);if(r.state==='running')fail('operation_busy',409);database.prepare('DELETE FROM runs WHERE id=? AND task_id=?').run(id,taskId);return {deleted:true};})),
-    saveSchedule:(id,schedule)=>access(()=>transaction(()=>{const old=taskRow(id);if(old.type!=='backup')fail('invalid_schedule');
+    deleteRun:(taskId,id,revision)=>access(()=>transaction(()=>{const t=taskRow(taskId);taskVersion(t,revision);const r=runRows(taskId).find(r=>r.id===id);if(!r)fail('run_not_found',404);if(['queued','running','stopping'].includes(r.state))fail('operation_busy',409);database.prepare('DELETE FROM runs WHERE id=? AND task_id=?').run(id,taskId);return {deleted:true};})),
+    saveSchedule:(id,schedule,{executionUid,expectedRevision}={})=>access(()=>transaction(()=>{const old=taskRow(id);taskVersion(old,expectedRevision);if(old.type!=='backup')fail('invalid_schedule');
       if(schedule?.mode&&['time','ownerUid','nextRunAt'].some(k=>Object.hasOwn(schedule,k))){
         const {time,ownerUid,nextRunAt,...definition}=schedule;
         if(time!==undefined&&(definition.mode!=='simple'||definition.simple?.frequency!=='daily'||time!==definition.simple.time)||ownerUid!=null&&(!Number.isSafeInteger(ownerUid)||ownerUid<0||ownerUid>0xfffffffe)||nextRunAt!==undefined&&(typeof nextRunAt!=='string'||!Number.isFinite(Date.parse(nextRunAt))))fail('invalid_schedule');schedule=definition;
       }
       const legacy=schedule&&!schedule.mode;const canonical=legacy?normalizeLegacyTask({...old,...old.config,schedule}).schedule:parseSchedule(schedule);
       const changed=JSON.stringify(canonical)!==JSON.stringify(old.schedule);
+      if(canonical?.enabled&&old.executionUid===null){if(executionUid===undefined)fail('authorization_required',409);runStore.bind(old,executionUid);}
       database.prepare('UPDATE tasks SET schedule=?,schedule_revision=schedule_revision+? WHERE id=?').run(canonical?JSON.stringify(canonical):null,changed?1:0,id);
+      if(changed)runStore.cancelQueuedSync({taskId:id,scheduledOnly:true,detail:canonical?.enabled?'operation_interrupted':'schedule_disabled'});
       if(canonical?.enabled)legacyNext.set(id,nextOccurrence(canonical,clock()));else legacyNext.delete(id);return publicTask(taskRow(id));})),
   };
 }

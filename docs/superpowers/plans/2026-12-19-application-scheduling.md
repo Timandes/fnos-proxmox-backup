@@ -138,9 +138,9 @@ Run 对外用 camelCase，SQLite 列用 snake_case。旧记录的未知新字段
 
 ## Task 4：Run 接收、持久队列与原子状态转换
 
-**Files:** Create `proxmox-backup-run-store.mjs`, `proxmox-backup-run-store.test.mjs`; Modify `proxmox-backup-store.mjs`, `proxmox-backup-store.test.mjs`。
+**Files:** Create `proxmox-backup-run-store.mjs`, `proxmox-backup-run-store.test.mjs`; Modify `proxmox-backup-store.mjs`, `proxmox-backup-store.test.mjs`；允许在 `proxmox-backup-workflow.mjs` 既有 enable 保存计划处仅透传可信 uid 和 expectedRevision 到 saveSchedule 第三参数，完整工作流改造仍归 Task 9。
 
-**Interfaces:** Consumes Task 3 同一数据库连接；Produces store 方法 `bindExecutionUid(taskId,uid,expectedRevision):Promise<Task>`、`admitRun(request,{now,deadlineAt,configurationKey,executionUid}):Promise<Admission>`、`claimRun(runId,{now}):Promise<Run|null>`、`settleRun(runId,{expectedStates,patch}):Promise<Run>`、`cancelQueued({taskId?,configurationKey?,scheduledOnly?,detail}):Promise<Run[]>`、`listQueuedScheduled():Promise<Run[]>`、`getRun(taskId,runId):Promise<Run>`、`getSettings():Promise<{scheduledConcurrency}>`、`saveSettings({scheduledConcurrency}):Promise<object>`。事务分配 metadata.run_sequence，并原子读/更新 schedule_checkpoint；claim 从同一事务内的 metadata 取当前并发上限，不信任调用方缓存。
+**Interfaces:** Consumes Task 3 同一数据库连接；Produces store 方法 `bindExecutionUid(taskId,uid,expectedRevision):Promise<Task>`、`admitRun(request,{now,deadlineAt,configurationKey,executionUid}):Promise<Admission>`、`claimRun(runId,{now}):Promise<Run|null>`、`settleRun(runId,{expectedStates,patch}):Promise<Run>`、`cancelQueued({taskId?,configurationKey?,scheduledOnly?,detail}):Promise<Run[]>`、`listQueuedScheduled():Promise<Run[]>`、`getRun(taskId,runId):Promise<Run>`、`getSettings():Promise<{scheduledConcurrency}>`、`saveSettings({scheduledConcurrency}):Promise<object>`。事务分配 metadata.run_sequence，并原子读/更新 schedule_checkpoint；claim 从同一事务内的 metadata 取当前并发上限，不信任调用方缓存。 既有 `saveSchedule(id,schedule,{executionUid,expectedRevision}={})` 扩展可信服务端第三参数；首次启用绑定身份与保存计划同事务，已有身份不覆盖。首次手动受理/启用先核对绑定前请求版本，再使用绑定后的配置键创建事实，不能把自身绑定误判为请求过期。
 
 - [ ] **Step 1: 写失败测试。** `admission_is_idempotent_and_fifo_uses_request_seq`：相同 triggerKey 只一条 Run，回拨 wall clock 不改变 FIFO。`replace_marks_old_stopping_before_new_claim`：旧 running→stopping、新 queued；旧未确认退出时 claim 失败。`concurrent_first_uid_binding_has_one_winner`：绑定后不得切换为后到 UID。
 
