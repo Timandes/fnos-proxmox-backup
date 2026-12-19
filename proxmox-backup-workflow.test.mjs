@@ -212,3 +212,19 @@ test('local version cap reaps inherited-pipe descendants without waiting for the
   assert.equal(await readFile(join(f.store,'version-ticks'),'utf8'),ticks);
   await assert.rejects(access(join(f.store,'last-argv.json')));
 });
+
+test('generated_restore_name_accepts_maximum_length_source_names_without_changing_sources',linux,async t=>{
+ const f=await fixture(t),w=f.workflow;
+ await mkdir(join(f.root,'source'));await writeFile(join(f.root,'source','file'),'name boundary');
+ for(const length of [258,259,260]){
+  const name='界'.repeat(length);
+  const source=await task(f,{name,config:{shareId:f.shareId,source:'source'}});
+  assert.equal((await completed(w,await w.run(1000,source.id,{}))).state,'succeeded');
+  const snapshots=await w.snapshots(1000,source.id,{});
+  const restored=await w.restore(1000,source.id,{snapshot:snapshots[0].snapshot,archive:'data.pxar',shareId:f.shareId,destination:'restored-'+length});
+  assert.equal(restored.task.name,name.slice(0,257)+' 恢复');assert.equal(restored.task.name.length,260);
+  assert.equal(restored.run.taskId,restored.task.id);
+  assert.equal((await completed(w,restored.run)).state,'succeeded');
+  assert.equal((await w.list()).find(t=>t.id===source.id).name,name);
+ }
+});

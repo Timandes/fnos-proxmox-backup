@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {executionKey,fail,validateStoredRun} from './proxmox-backup-model.mjs';
+import {executionKey,fail,validateStoredRun,targetSummary} from './proxmox-backup-model.mjs';
 import {RUN_DETAILS} from './proxmox-backup-errors.mjs';
 import {writeRun} from './proxmox-backup-schema.mjs';
 
@@ -68,7 +68,7 @@ export function createRunStore({db,access,transaction,taskRow,targetRow,taskVers
      task=bind(task,request.triggeredByUid);
     }
     const seq=db().prepare("UPDATE metadata SET value=value+1 WHERE key='run_sequence' RETURNING value").get().value;
-    const run={id:randomUUID(),taskId:task.id,kind:task.type,trigger:request.trigger,state:expired?'expired':failure?'failed':'queued',requestSeq:seq,triggerKey,triggeredByUid:request.triggeredByUid,executionUid:task.executionUid,
+    const run={id:randomUUID(),taskId:task.id,kind:task.type,targetId:target.id,targetRevision:target.revision,targetName:target.name,targetSummary:targetSummary(target),trigger:request.trigger,state:expired?'expired':failure?'failed':'queued',requestSeq:seq,triggerKey,triggeredByUid:request.triggeredByUid,executionUid:task.executionUid,
      requestedAt,scheduledAt:scheduled?o.scheduledAt:null,triggeredAt:scheduled?o.triggeredAt:null,nextScheduledAt:scheduled?o.nextScheduledAt:null,deadlineAt:options.deadlineAt,startedAt:null,finishedAt:expired||failure?options.now:null,...(failure&&!expired?{detail:failure}:{}),configurationKey:executionKey(task,target),previousRunId:null,recordOrigin:'native'};
     const stopRunIds=[];
     if(run.state==='queued'){

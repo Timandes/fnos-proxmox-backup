@@ -133,3 +133,18 @@ test('generic run and scheduling settings API expose asynchronous admission',asy
  const run=await call('/tasks/'+task.id+'/run','POST',{expectedRevision:task.expectedRevision},{...admin,...origin});
  assert.equal(run.status,202);assert.equal(JSON.parse(run.body).run.taskId,task.id);
 });
+
+test('public_run_target_history_survives_target_edits_without_credentials',async t=>{
+ const f=await fixture(t),headers={...admin,...origin};
+ const made=await f.call('/tasks','POST',{name:'Target history',type:'backup',targetId:f.targetId,config:{shareId:'share-test',source:''}},headers);
+ const task=JSON.parse(made.body).task;
+ const accepted=await f.call('/tasks/'+task.id+'/run','POST',{expectedRevision:task.expectedRevision},headers);
+ assert.equal(accepted.status,202);const run=JSON.parse(accepted.body).run;
+ assert.deepEqual([run.targetId,run.targetRevision,run.targetName,run.targetSummary],[f.targetId,1,'Repository','backup.example.com:8007 · example / test']);
+ const changed=await f.call('/targets/'+f.targetId,'POST',{...connection,name:'Renamed repository',host:'changed.example.com',secret:'replacement-secret',expectedRevision:1},headers);
+ assert.equal(changed.status,200);
+ const response=await f.call('/tasks/'+task.id+'/runs/'+run.id);
+ assert.equal(response.status,200);const historical=JSON.parse(response.body).run;
+ assert.deepEqual([historical.targetId,historical.targetRevision,historical.targetName,historical.targetSummary],[run.targetId,run.targetRevision,run.targetName,run.targetSummary]);
+ assert(!response.body.includes('synthetic-target-secret'));assert(!response.body.includes('replacement-secret'));assert.equal(historical.credential,undefined);
+});

@@ -213,3 +213,21 @@ test('trusted_monotonic_expiry_is_one_way_and_preserves_receipt_facts',async t=>
  const forced=await f.admit(a,{}, {expired:true,requestedAt:'2029-12-31T23:59:00.000Z'});assert.equal(forced.run.state,'expired');assert.equal(forced.run.executionUid,null);assert.equal(forced.run.requestedAt,'2029-12-31T23:59:00.000Z');assert.equal(forced.run.deadlineAt,deadlineAt);
  const natural=await f.admit(a,{}, {expired:false,deadlineAt:now});assert.equal(natural.run.state,'expired');assert.equal((await f.store.resolveTask(a.id,{canonical:true})).task.executionUid,null);
 });
+
+test('admission_snapshots_nonsecret_target_history_for_backup_and_restore',async t=>{
+ for(const type of ['backup','restore'])await t.test(type,async t=>{
+  const f=await fixture(t);
+  const source=await f.task();
+  const task=type==='backup'?source:await f.store.createTask({name:'Restore',type:'restore',targetId:f.target.id,config:{snapshot:'host/'+source.config.backupId+'/2030-01-01T00:00:00Z',archive:'data.pxar',destinationShareId:'share',destination:'restored'}},{creatorUid:0});
+  const run=(await f.admit(task)).run;
+  const history={targetId:f.target.id,targetRevision:f.target.revision,targetName:'Target',targetSummary:'pbs.example.test:8007 · main / 根命名空间'};
+  for(const [key,value] of Object.entries(history))assert.equal(run[key],value,key);
+  await f.store.claimRun(run.id,{now});
+  await f.store.updateTarget(f.target.id,{name:'Changed target',host:'changed.example.test',port:9000,datastore:'other',namespace:'new',authMethod:'token',tokenId:'fixture@pbs!desktop',fingerprint:'',secret:'changed-private-secret',expectedRevision:f.target.revision});
+  const stored=await f.store.getRun(task.id,run.id);
+  for(const [key,value] of Object.entries(history))assert.equal(stored[key],value,key);
+  assert.equal(stored.kind,type);
+  const publicDTO=JSON.stringify([stored,await f.store.listRuns(task.id),await f.store.listTasks()]);
+  assert(!publicDTO.includes('private'));assert.equal(stored.credential,undefined);assert.equal(stored.secret,undefined);
+ });
+});

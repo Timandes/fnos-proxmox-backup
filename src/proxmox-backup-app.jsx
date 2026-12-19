@@ -126,7 +126,7 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
     }catch(error){if(mounted.current&&!handleError(error)){const valid=await refresh();if(valid)setPanel({kind:'result',operation:kind,ok:false,code:error.code,restore:kind==='restore'?{snapshot:oldPanel.snapshot,body}:null});}}
     finally{requestLock.current=false;if(mounted.current)setBusy('');}
   }
-  async function saveConfiguration(kind,value,expectedRevision=task.expectedRevision){
+  async function saveConfiguration(kind,value,expectedRevision=task?.expectedRevision){
     if(requestLock.current)return;requestLock.current=true;setBusy(kind);setPanelError('');
     try{await workflowRequest(kind==='settings'?'settings':'tasks/'+encodeURIComponent(task.id)+(kind==='schedule'?'/schedule':''),{method:'POST',secure,body:kind==='settings'?value:kind==='schedule'?{schedule:value,expectedRevision}:{name:task.name,targetId:task.targetId,config:task.type==='backup'?{shareId:task.config.shareId,source:task.config.source}:task.config,execution:value,expectedRevision}});setDirty(false);setNotice('设置已保存；已开始执行保留原配置。');await refresh({force:true});setDraftGeneration(n=>n+1);}
     catch(error){if(!handleError(error)){setPanelError(error.code);setNotice(workflowMessage(error.code));}}

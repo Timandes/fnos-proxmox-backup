@@ -216,7 +216,9 @@ function createWorkflow({ stateDir, cliPath, shares, clock = Date.now, timeout =
       if (source.type !== "backup") fail("invalid_task");
       if (typeof body.snapshot !== "string" || !body.snapshot.startsWith("host/" + source.config.backupId + "/")) fail("snapshot_not_allowed");
       if (body.archive !== "data.pxar") fail("archive_not_allowed");
-      const task = await api.create(uid, { name: source.name + " 恢复", type: "restore", targetId: source.targetId, config: { snapshot: body.snapshot, archive: body.archive, destinationShareId: body.shareId, destination: body.destination, sourceTaskId: id } });
+      const suffix = " 恢复";
+      const name = source.name.slice(0, 260 - suffix.length) + suffix;
+      const task = await api.create(uid, { name, type: "restore", targetId: source.targetId, config: { snapshot: body.snapshot, archive: body.archive, destinationShareId: body.shareId, destination: body.destination, sourceTaskId: id } });
       const run = await api.run(uid, task.id, { expectedRevision: task.expectedRevision });
       return { task, run };
     },

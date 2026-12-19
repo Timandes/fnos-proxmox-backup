@@ -179,3 +179,25 @@ test('backup and restore editing submit only the public update keys',async t=>{
  try{await dom.click(button(dom.container,'编辑任务'));for(let i=0;i<3;i++)await dom.submit(dom.container.querySelector('form'));assert.deepEqual(Object.keys(posts[0].body).sort(),['config','expectedRevision','name','targetId']);assert.deepEqual(posts[0].body.config,task.config);}finally{await dom.close();t.mock.restoreAll();}
  }
 });
+
+test('empty_task_workspace_saves_scheduled_concurrency_through_BackupApp',async t=>{
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');
+ let settings={scheduledConcurrency:2};const posts=[];
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  const path=url.replace('./api/','');
+  if(options.method==='POST'){
+   posts.push({path,body:JSON.parse(options.body)});settings=posts.at(-1).body;
+   return {ok:true,status:200,json:async()=>settings};
+  }
+  const values={status:{cli:{state:'ready'}},tasks:{tasks:[]},targets:{targets:[]},shares:{shares:[]},scheduling:{available:true},settings};
+  return {ok:true,headers:{get:()=>null},json:async()=>values[path]??{runs:[]}};
+ });
+ const dom=await mount(BackupApp,{secure:true,embedded:false});
+ try{
+  await dom.click(button(dom.container,'应用设置'));
+  await dom.change(dom.container.querySelector('[name="scheduledConcurrency"]'),'6');
+  await dom.submit(dom.container.querySelector('form'));
+  assert.deepEqual(posts,[{path:'settings',body:{scheduledConcurrency:6}}]);
+  assert(dom.container.textContent.includes('设置已保存；已开始执行保留原配置。'));
+ }finally{await dom.close();}
+});
