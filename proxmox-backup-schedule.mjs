@@ -1,46 +1,69 @@
+import cron from 'node-cron';
+import { createCronAdapter } from './proxmox-backup-cron-adapter.mjs';
+
 const MINUTE = 60_000;
-const DAY = 86_400_000;
-const formatters = new Map();
-const localDays = new Map();
-
 function invalid() {
-  return Object.assign(new Error('Invalid daily schedule.'), { code: 'invalid_schedule', status: 400 });
+  return Object.assign(new Error('Invalid schedule.'), { code: 'invalid_schedule', status: 400 });
 }
-
-function cacheSet(cache, key, value, limit) {
-  if (cache.size >= limit) cache.delete(cache.keys().next().value);
-  cache.set(key, value);
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const only = (value, keys) => Reflect.ownKeys(value).every(key => keys.includes(key));
+const validTime = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+function zone(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)*$/.test(value)) throw invalid();
+  try { new Intl.DateTimeFormat('en', { timeZone: value }); } catch { throw invalid(); }
   return value;
 }
 
-function formatter(timeZone) {
-  if (formatters.has(timeZone)) return formatters.get(timeZone);
-  try {
-    return cacheSet(formatters, timeZone, new Intl.DateTimeFormat('en-GB', {
-      timeZone, calendar: 'iso8601', numberingSystem: 'latn',
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-    }), 32);
-  } catch {
-    throw invalid();
+/** Validate and copy the saved schedule. Null means no automatic schedule. */
+export function parseSchedule(value) {
+  if (value === null) return null;
+  if (!object(value) || typeof value.enabled !== 'boolean') throw invalid();
+  // Narrow v1 bridge for store/workflow until the unified Task migration lands.
+  if (!('mode' in value)) {
+    if (!only(value, ['enabled', 'time', 'timeZone'])) throw invalid();
+    if (!value.enabled && Reflect.ownKeys(value).length === 1) return { enabled: false };
+    if (!validTime(value.time)) throw invalid();
+    zone(value.timeZone);
+    return value.enabled ? { enabled: true, time: value.time, timeZone: value.timeZone } : { enabled: false };
   }
+  if (!only(value, ['enabled', 'mode', 'timeZone', 'simple', 'expression'])) throw invalid();
+  const result = { enabled: value.enabled, mode: value.mode, timeZone: zone(value.timeZone) };
+  if (value.mode === 'cron') {
+    if ('simple' in value || typeof value.expression !== 'string' || !cron.validate(value.expression)) throw invalid();
+    return { ...result, expression: value.expression };
+  }
+  if (value.mode !== 'simple' || 'expression' in value || !object(value.simple)) throw invalid();
+  const simple = value.simple;
+  if (!validTime(simple.time)) throw invalid();
+  if (simple.frequency === 'daily') {
+    if (!only(simple, ['frequency', 'time'])) throw invalid();
+    result.simple = { frequency: 'daily', time: simple.time };
+  } else if (simple.frequency === 'weekly') {
+    if (!only(simple, ['frequency', 'time', 'weekDays']) || !Array.isArray(simple.weekDays)
+        || !simple.weekDays.length || simple.weekDays.some(day => !Number.isInteger(day) || day < 1 || day > 7)
+        || new Set(simple.weekDays).size !== simple.weekDays.length) throw invalid();
+    result.simple = { frequency: 'weekly', time: simple.time, weekDays: [...simple.weekDays] };
+  } else if (simple.frequency === 'monthly') {
+    if (!only(simple, ['frequency', 'time', 'monthDay']) || (simple.monthDay !== 'last'
+        && (!Number.isInteger(simple.monthDay) || simple.monthDay < 1 || simple.monthDay > 31))) throw invalid();
+    result.simple = { frequency: 'monthly', time: simple.time, monthDay: simple.monthDay };
+  } else throw invalid();
+  return result;
 }
 
-/** Validate a daily local-time schedule. No inferred timezone or implicit enablement. */
-export function parseSchedule(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-      || typeof value.enabled !== 'boolean') throw invalid();
-  const keys = Reflect.ownKeys(value);
-  if (keys.some(key => !['enabled', 'time', 'timeZone'].includes(key))) throw invalid();
-  if (!value.enabled && keys.length === 1) return { enabled: false };
-  if (keys.length !== 3 || typeof value.time !== 'string'
-      || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.time)
-      || typeof value.timeZone !== 'string'
-      || !/^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)*$/.test(value.timeZone)) throw invalid();
-  formatter(value.timeZone);
-  return value.enabled
-    ? { enabled: true, time: value.time, timeZone: value.timeZone }
-    : { enabled: false };
+/** Compile only simple settings; advanced expressions retain framework syntax. */
+export function compileSchedule(value) {
+  const schedule = parseSchedule(value);
+  if (!schedule || (!schedule.mode && !schedule.time)) throw invalid();
+  const timeZone = schedule.timeZone;
+  if (schedule.mode === 'cron') return { expression: schedule.expression, timeZone };
+  const simple = schedule.simple ?? { frequency: 'daily', time: schedule.time };
+  const [hour, minute] = simple.time.split(':').map(Number);
+  const day = simple.frequency === 'monthly' ? (simple.monthDay === 'last' ? 'L' : simple.monthDay) : '*';
+  const weekDay = simple.frequency === 'weekly' ? simple.weekDays.map(value => value % 7).join(',') : '*';
+  const expression = `0 ${minute} ${hour} ${day} * ${weekDay}`;
+  if (!cron.validate(expression)) throw invalid();
+  return { expression, timeZone };
 }
 
 function instant(value) {
@@ -50,75 +73,16 @@ function instant(value) {
   return milliseconds;
 }
 
-function localParts(format, milliseconds) {
-  const parts = {};
-  for (const part of format.formatToParts(milliseconds)) {
-    if (part.type !== 'literal') parts[part.type] = Number(part.value);
-  }
-  return parts;
-}
-
-function dateKey(parts) {
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
-
-function utcDate(parts) {
-  const date = new Date(0);
-  date.setUTCFullYear(parts.year, parts.month - 1, parts.day);
-  return date.getTime();
-}
-
-// Scan a bounded UTC envelope once per timezone/local date, then share its 1,440
-// possible minute results across tasks. Choosing the minimum UTC instant makes
-// an autumn overlap run once. A spring gap simply has no entry. The envelope
-// also covers IANA's date-line changes and historical second-based offsets.
-function occurrences(timeZone, parts) {
-  const dayKey = dateKey(parts);
-  const key = `${timeZone}|${dayKey}`;
-  if (localDays.has(key)) return localDays.get(key);
-  const result = new Map();
-  const format = formatter(timeZone);
-  const nominal = utcDate(parts);
-  for (let sample = nominal - DAY; sample < nominal + 2 * DAY; sample += MINUTE) {
-    if (!Number.isFinite(new Date(sample).getTime())) continue;
-    const local = localParts(format, sample);
-    if (dateKey(local) !== dayKey) continue;
-    const candidate = sample - local.second * 1000;
-    // Offsets with second precision require checking that rounding has not
-    // crossed a timezone transition into a different local minute.
-    if (local.second !== 0) {
-      const rounded = localParts(format, candidate);
-      if (dateKey(rounded) !== dayKey || rounded.hour !== local.hour
-          || rounded.minute !== local.minute || rounded.second !== 0) continue;
-    }
-    const minute = local.hour * 60 + local.minute;
-    if (!result.has(minute) || candidate < result.get(minute)) result.set(minute, candidate);
-  }
-  return cacheSet(localDays, key, result, 48);
-}
-
-/** Return the first daily occurrence strictly after a Date or epoch milliseconds. */
+/** Temporary v1 API; all calendar interpretation delegates to the cron adapter. */
 export function nextOccurrence(value, after) {
   const schedule = parseSchedule(value);
-  if (!schedule.enabled) return null;
-  const milliseconds = instant(after);
-  const format = formatter(schedule.timeZone);
-  let parts = localParts(format, milliseconds);
-  const [hour, minute] = schedule.time.split(':').map(Number);
-  // A whole local date can be skipped at the international date line. Bound
-  // the search so unsupported dates or damaged inputs cannot loop forever.
-  for (let days = 0; days < 8; days += 1) {
-    const candidate = occurrences(schedule.timeZone, parts).get(hour * 60 + minute);
-    if (candidate !== undefined && candidate > milliseconds) return new Date(candidate).toISOString();
-    const followingDate = new Date(utcDate(parts) + DAY);
-    if (!Number.isFinite(followingDate.getTime())) throw invalid();
-    parts = { year: followingDate.getUTCFullYear(), month: followingDate.getUTCMonth() + 1,
-      day: followingDate.getUTCDate() };
-  }
-  throw invalid();
+  if (!schedule?.enabled) return null;
+  const adapter = createCronAdapter();
+  try { return new Date(adapter.next(schedule, instant(after))).toISOString(); }
+  finally { adapter.close(); }
 }
 
-/** Missed and busy occurrences are discarded by the caller, never queued. */
+/** Temporary legacy workflow admission window, not a second calendar engine. */
 export function dueDecision({ nextRunAt, now, busy = false }) {
   if (typeof busy !== 'boolean') throw invalid();
   const current = instant(now);
