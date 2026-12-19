@@ -172,3 +172,30 @@ test('corrupt canonical config cannot expose hidden credentials through read pro
  const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));db.prepare('UPDATE tasks SET config=? WHERE id=?').run(JSON.stringify({...task.config,secret:'synthetic-hidden-secret'}),task.id);db.close();
  const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());await assert.rejects(reopened.init(),{code:'storage_unavailable'});
 });
+
+test('editing enabled task and target execution settings preserves the schedule and advances execution versions',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret});
+ const task=await store.createTask({name:'Enabled',type:'backup',targetId:a.id,config:{shareId:'fixture',source:'docs'}});
+ const schedule={enabled:true,mode:'simple',timeZone:'Asia/Shanghai',simple:{frequency:'weekly',time:'02:30',weekDays:[1,5]}};
+ await store.saveSchedule(task.id,schedule);let current=(await store.listTasks({canonical:true}))[0],key=(await store.resolveTask(task.id)).configurationKey;
+ const scheduleRevision=current.scheduleRevision;
+ for(const patch of [{config:{shareId:'fixture',source:'changed'}},{execution:{timeoutSeconds:60,overlapPolicy:'replace'}}]){
+  const before=current;await store.updateTask(task.id,{name:current.name,targetId:current.targetId,config:{shareId:current.config.shareId,source:current.config.source},...patch,expectedRevision:current.expectedRevision});current=(await store.listTasks({canonical:true}))[0];
+  assert.deepEqual(current.schedule,schedule);assert.equal(current.scheduleRevision,scheduleRevision);assert.equal(current.revision,before.revision+1);assert.equal(current.executionRevision,before.executionRevision+1);
+  const next=(await store.resolveTask(task.id)).configurationKey;assert.notEqual(next,key);key=next;
+ }
+ let target=a;
+ for(const patch of [{host:'changed.example.test'},{secret:'synthetic-rotated-secret'}]){
+  const before=target;target=await store.updateTarget(a.id,{...metadata,host:target.host,...patch,expectedRevision:target.revision});current=(await store.listTasks({canonical:true}))[0];
+  assert.deepEqual(current.schedule,schedule);assert.equal(current.scheduleRevision,scheduleRevision);assert.equal(target.revision,before.revision+1);assert.equal(target.executionRevision,before.executionRevision+1);
+  const next=(await store.resolveTask(task.id)).configurationKey;assert.notEqual(next,key);key=next;
+ }
+});
+
+test('target connection and credential edits keep referenced enabled schedules',async t=>{
+ for(const patch of [{host:'changed.example.test'},{secret:'synthetic-rotated-secret'}])await t.test(Object.keys(patch)[0],async t=>{
+  const {store}=await fixture(t),target=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(target.id));const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};
+  await store.saveSchedule(task.id,schedule);const before=(await store.listTasks({canonical:true}))[0];const updated=await store.updateTarget(target.id,{...metadata,...patch,expectedRevision:target.revision}),after=(await store.listTasks({canonical:true}))[0];
+  assert.deepEqual(after.schedule,schedule);assert.equal(after.scheduleRevision,before.scheduleRevision);assert.equal(updated.executionRevision,target.executionRevision+1);assert.notEqual(after.expectedRevision,before.expectedRevision);
+ });
+});

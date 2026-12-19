@@ -127,7 +127,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
     createTarget:body=>access(()=>transaction(()=>{if(database.prepare('SELECT count(*) AS n FROM targets').get().n>=1000)fail('size_limit',413);const t={id:randomUUID(),...validateTarget(body),revision:1,executionRevision:1};putTarget(t);return publicTarget(t);})),
     updateTarget:(id,body)=>access(()=>transaction(()=>{targetVersion(targetRow(id),body.expectedRevision);const old=targetRow(id,true);const next=validateTarget(body,{old}),changed=JSON.stringify(next.connection)!==JSON.stringify(old.connection)||next.secret!==old.secret;
       database.prepare('UPDATE targets SET name=?,connection=?,secret=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(next.name,JSON.stringify(next.connection),next.secret,changed?1:0,id);
-      if(changed)database.prepare("UPDATE tasks SET schedule=json_set(schedule,'$.enabled',json('false')),schedule_revision=schedule_revision+1 WHERE target_id=?").run(id);return publicTarget(targetRow(id));})),
+      return publicTarget(targetRow(id));})),
     deleteTarget:(id,revision)=>access(()=>transaction(()=>{const t=targetRow(id);targetVersion(t,revision);const refs=database.prepare('SELECT id,name FROM tasks WHERE target_id=?').all(id);if(refs.length)throw Object.assign(new Error('target_in_use'),{code:'target_in_use',status:409,tasks:refs});database.prepare('DELETE FROM targets WHERE id=?').run(id);return {deleted:true};})),
     resolveTarget:id=>access(()=>{const t=targetRow(id,true);if(typeof t.secret!=='string')fail('credential_missing',409);return {target:publicTarget(t),secret:t.secret};}),
     listTasks:(options)=>access(()=>database.prepare('SELECT id FROM tasks ORDER BY rowid').all().map(r=>publicTask(taskRow(r.id),options))),
@@ -141,7 +141,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
       const config={...t.config,...(t.type==='backup'?{backupId:old.config.backupId,archive:old.config.archive}:{})};targetRow(t.targetId);
       const changed=JSON.stringify(config)!==JSON.stringify(old.config)||t.targetId!==old.targetId||JSON.stringify(t.execution)!==JSON.stringify(old.execution);
       database.prepare('UPDATE tasks SET name=?,config=?,target_id=?,execution=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(t.name,JSON.stringify(config),t.targetId,JSON.stringify(t.execution),changed?1:0,id);
-      if(changed)database.prepare("UPDATE tasks SET schedule=json_set(schedule,'$.enabled',json('false')),schedule_revision=schedule_revision+1 WHERE id=?").run(id);return publicTask(taskRow(id));})),
+      return publicTask(taskRow(id));})),
     resolveTask:(id,options)=>access(()=>{const t=taskRow(id),a=targetRow(t.targetId,true);if(typeof a.secret!=='string')fail('credential_missing',409);return {task:publicTask(t,options),target:publicTarget(a),secret:a.secret,configurationKey:executionKey(t,a)};}),
     deleteTask:(id,revision)=>access(()=>transaction(()=>{const t=taskRow(id);taskVersion(t,revision);if(runRows(id).some(r=>r.state==='running'))fail('operation_busy',409);database.prepare('DELETE FROM tasks WHERE id=?').run(id);return {deleted:true};})),
     listRuns:id=>access(()=>{taskRow(id);return runRows(id);}),

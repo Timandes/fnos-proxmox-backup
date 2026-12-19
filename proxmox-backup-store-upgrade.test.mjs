@@ -53,3 +53,14 @@ test('invalid v1 schema fails without creating an upgrade copy',async t=>{const 
 test('descriptor anchored Linux store path remains private',{skip:process.platform!=='linux'?'Linux /proc descriptor path':false},async t=>{
  const f=await fixture(t),handle=await fs.open(f.stateDir,'r');try{const result=await upgrade({...f,stateDir:'/proc/self/fd/'+handle.fd});assert.equal(result.toVersion,2);assert(!result.backupPath.startsWith('/proc/'));}finally{await handle.close();}
 });
+
+test('invalid legacy schedules roll back without coercing or discarding source facts',async t=>{
+ const valid={enabled:true,time:'02:30',timeZone:'Asia/Shanghai',ownerUid:0,nextRunAt:'2030-01-02T00:00:00.000Z'};
+ const invalid=[null,0,'',[],{},...[0,null,'',1,'false'].map(enabled=>({enabled})),{enabled:false,time:'02:30'},{enabled:false,ownerUid:0},{enabled:false,extra:'unknown'},{...valid,extra:'unknown'},{...valid,mode:null},{...valid,ownerUid:null},{...valid,ownerUid:-1},{...valid,ownerUid:undefined},{...valid,nextRunAt:undefined},{...valid,nextRunAt:2030},{...valid,time:'24:00'},{...valid,timeZone:'invalid'}];
+ for(const [index,schedule] of invalid.entries())await t.test('shape '+index,async t=>{
+  const f=await fixture(t);f.database.prepare('UPDATE tasks SET schedule=?').run(JSON.stringify(schedule));
+  const before=['targets','tasks','runs','metadata'].map(table=>f.database.prepare('SELECT * FROM '+table).all());
+  await assert.rejects(upgrade(f));assert.equal(f.database.prepare('PRAGMA user_version').get().user_version,1);
+  assert.deepEqual(['targets','tasks','runs','metadata'].map(table=>f.database.prepare('SELECT * FROM '+table).all()),before);
+ });
+});

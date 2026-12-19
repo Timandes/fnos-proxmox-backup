@@ -10,12 +10,11 @@ const validUid=v=>Number.isSafeInteger(v)&&v>=0&&v<=0xfffffffe;
 export function normalizeLegacyTask(t){
  validateTask({name:t.name,type:'backup',targetId:t.targetId,config:{shareId:t.shareId,source:t.source}});
  if(t.backupId!=='gui-'+t.id||t.archive!=='data.pxar')fail('storage_unavailable',503);
- const s=t.schedule??{enabled:false};let schedule;
- if(!s.mode&&(Object.keys(s).some(k=>!['enabled','time','timeZone','ownerUid','nextRunAt'].includes(k))||!s.enabled&&Object.keys(s).length!==1))fail('storage_unavailable',503);
- if(s.nextRunAt!==undefined&&(typeof s.nextRunAt!=='string'||!Number.isFinite(Date.parse(s.nextRunAt))||new Date(s.nextRunAt).toISOString()!==s.nextRunAt))fail('storage_unavailable',503);
- if(s.mode||s===null)schedule=parseSchedule(s);
- else{parseSchedule(s.enabled?{enabled:true,time:s.time,timeZone:s.timeZone}:{enabled:false});schedule=s.time?parseSchedule({enabled:s.enabled,mode:'simple',timeZone:s.timeZone,simple:{frequency:'daily',time:s.time}}):null;}
- if(s.ownerUid!==undefined&&!validUid(s.ownerUid))fail('storage_unavailable',503);
+ const s=t.schedule;
+ if(!s||typeof s!=='object'||Array.isArray(s)||typeof s.enabled!=='boolean'||Object.keys(s).some(k=>!['enabled','time','timeZone','ownerUid','nextRunAt'].includes(k))||!s.enabled&&Object.keys(s).length!==1)fail('storage_unavailable',503);
+ const calendar=parseSchedule(s.enabled?{enabled:true,time:s.time,timeZone:s.timeZone}:{enabled:false});
+ if(s.enabled&&(!validUid(s.ownerUid)||typeof s.nextRunAt!=='string'||!Number.isFinite(Date.parse(s.nextRunAt))||new Date(s.nextRunAt).toISOString()!==s.nextRunAt))fail('storage_unavailable',503);
+ const schedule=calendar.enabled?parseSchedule({enabled:true,mode:'simple',timeZone:s.timeZone,simple:{frequency:'daily',time:s.time}}):null;
  return {id:t.id,name:t.name,type:'backup',targetId:t.targetId,config:{shareId:t.shareId,source:t.source,backupId:t.backupId,archive:t.archive},schedule,execution:{timeoutSeconds:1800,overlapPolicy:'skip'},executionUid:s.ownerUid??null,revision:t.revision??1,executionRevision:t.executionRevision??1,scheduleRevision:1,scheduleCheckpoint:null};
 }
 export function insertTask(db,t){db.prepare('INSERT INTO tasks(id,name,type,target_id,execution_uid,config,schedule,execution,revision,execution_revision,schedule_revision,schedule_checkpoint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(t.id,t.name,t.type,t.targetId,t.executionUid??null,JSON.stringify(t.config),t.schedule?JSON.stringify(t.schedule):null,JSON.stringify(t.execution),t.revision,t.executionRevision,t.scheduleRevision, t.scheduleCheckpoint?JSON.stringify(t.scheduleCheckpoint):null);}
