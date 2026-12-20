@@ -29,7 +29,7 @@ cp "$PB_ROOT/scripts/check-proxmox-backup-packaged-runtime.mjs" "$PB_SERVER/"
 )
 # Copy tests and synthetic fixtures only; never supplement production modules or dependencies.
 PB_TESTS=()
-for PB_MODULE in cron-adapter cli query run-process workflow; do
+for PB_MODULE in cron-adapter cli query run-process workflow publication-cleanup; do
   PB_TEST="proxmox-backup-$PB_MODULE.test.mjs"
   cp "$PB_ROOT/$PB_TEST" "$PB_SERVER/"
   PB_TESTS+=("$PB_TEST")
