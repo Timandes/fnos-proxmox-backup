@@ -45,14 +45,16 @@ test('hard_killed_cross_volume_publication_is_reclaimed_by_inode_journal',linux,
  const child=spawn(process.execPath,['--input-type=module','-e',source],{stdio:'ignore'});t.after(()=>child.kill('SIGKILL'));const closed=new Promise(r=>child.once('close',r));
  for(let i=0;i<200;i++){try{await stat(marker);break;}catch{}await delay(10);}await stat(marker);child.kill('SIGKILL');await closed;
  const shares={resolve:async(uid,id,mode)=>{assert.equal(uid,1000);assert.equal(id,'share-cross');assert.equal(mode,'write');return {path:target};},authorize:async()=>true};
- assert.equal(await cleanupPublication(work,'cross-run',shares),true);await assert.rejects(stat(join(target,'.proxmox-backup-restore','.pb-publish-cross-run')),{code:'ENOENT'});await assert.rejects(stat(join(target,'published')),{code:'ENOENT'});
  const record=JSON.parse(await readFile(join(work,'publication.json'),'utf8'));
- const privateName=join(target,'.proxmox-backup-restore','.pb-publish-cross-run');
+ assert.equal(record.version,2);assert.match(record.workspaceName,/^\.proxmox-backup-restore-[A-Za-z0-9]{6}$/);
+ const workspace=join(target,record.workspaceName),privateName=join(workspace,'.pb-publish-cross-run');
+ assert.equal(await cleanupPublication(work,'cross-run',shares),true);await assert.rejects(stat(workspace),{code:'ENOENT'});await assert.rejects(stat(join(target,'published')),{code:'ENOENT'});
+ await mkdir(workspace,{mode:0o700});const recreated=await stat(workspace);record.workspace={dev:String(recreated.dev),ino:String(recreated.ino)};
  await mkdir(privateName,{mode:0o700});delete record.payload;await writeFile(join(work,'publication.json'),JSON.stringify(record));
  await writeFile(join(privateName,'unknown'),'preserve');assert.equal(await cleanupPublication(work,'cross-run',shares),false);assert.equal(await readFile(join(privateName,'unknown'),'utf8'),'preserve');
  await rm(join(privateName,'unknown'));assert.equal(await cleanupPublication(work,'cross-run',shares),true);
  assert.equal(await cleanupPublication(work,'cross-run',{...shares,resolve:async()=>{throw Error('revoked');}}),false);
- record.workspace.ino='0';await writeFile(join(work,'publication.json'),JSON.stringify(record));assert.equal(await cleanupPublication(work,'cross-run',shares),false);
+ await mkdir(workspace,{mode:0o700});record.workspace.ino='0';await writeFile(join(work,'publication.json'),JSON.stringify(record));assert.equal(await cleanupPublication(work,'cross-run',shares),false);
 });
 
 test('stage_time_is_deducted_before_cli_starts',linux,async t=>{

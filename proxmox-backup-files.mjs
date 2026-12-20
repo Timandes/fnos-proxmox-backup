@@ -241,7 +241,7 @@ async function publisherSession(publishPath, privateParent, parent, payload, tar
       const row = await Promise.race([lines.next(), new Promise((_, reject) => {
         timer = setTimeout(() => reject(failure('filesystem_denied')), 5000);
       })]);
-      if (row.done || row.value.length > 32) throw failure('filesystem_denied');
+      if (row.done || row.value.length > 128) throw failure('filesystem_denied');
       return row.value;
     } finally { clearTimeout(timer); }
   }
@@ -262,16 +262,20 @@ async function publisherSession(publishPath, privateParent, parent, payload, tar
     } finally { clearTimeout(timer); }
   }
   try {
-    if (await line() !== 'ready') throw failure('filesystem_denied');
+    const ready = /^ready (\.proxmox-backup-restore-[A-Za-z0-9]{6})$/.exec(await line());
+    if (!ready) throw failure('filesystem_denied');
+    const workspaceName = ready[1];
     // Follow only this known child-owned descriptor, never the mutable shared
     // workspace name. The helper keeps FD6 pinned until publication/abort.
     const workspace = await fs.open(`/proc/${child.pid}/fd/6`, DIRECTORY_FLAGS & ~constants.O_NOFOLLOW);
     try {
       const stat = await workspace.stat();
       if (stat.uid !== process.geteuid() || (stat.mode & 0o7777) !== 0o700 || stat.dev !== (await parent.stat()).dev) throw failure('unsafe_path');
+      const entry = await fs.lstat(anchored(parent, workspaceName));
+      if (!entry.isDirectory() || !sameIdentity(entry, identityOf(stat))) throw failure('unsafe_path');
     } catch (error) { await workspace.close(); throw error; }
     return {
-      workspace, stop,
+      workspace, workspaceName, stop,
       async publish() {
         child.stdin.end('P');
         let response;
@@ -294,6 +298,15 @@ async function publisherSession(publishPath, privateParent, parent, payload, tar
 
 const identityOf = stat => ({dev:String(stat.dev),ino:String(stat.ino)});
 const sameIdentity = (stat, expected) => expected && String(stat.dev)===expected.dev && String(stat.ino)===expected.ino;
+async function removeEmptyWorkspace(parent, name, workspace) {
+  try {
+    const entry = await fs.lstat(anchored(parent, name));
+    const opened = await workspace.stat();
+    if (!entry.isDirectory() || opened.uid !== process.geteuid() || !sameIdentity(entry, identityOf(opened))) return false;
+    await fs.rmdir(anchored(parent, name));
+    return true;
+  } catch (error) { return error.code === 'ENOENT'; }
+}
 async function savePublication(workRoot, record) {
   const temporary=path.join(workRoot,'publication.next');
   const file=await fs.open(temporary,'w',0o600);
@@ -310,6 +323,9 @@ export async function cleanupPublication(workRoot,runId,shares) {
   const handles=[];
   try {
     if(!/^[A-Za-z0-9_-]{1,128}$/.test(runId)||record.runId!==runId||!Number.isSafeInteger(record.executionUid)||record.executionUid<0)return false;
+    const legacy=record.version===undefined&&record.workspaceName===undefined;
+    if(!legacy&&(record.version!==2||typeof record.workspaceName!=='string'||!/^\.proxmox-backup-restore-[A-Za-z0-9]{6}$/.test(record.workspaceName)))return false;
+    const workspaceName=legacy?'.proxmox-backup-restore':record.workspaceName;
     assertRelative(record.parent,{allowEmpty:true});
     const grant=await shares.resolve(record.executionUid,record.shareId,'write');
     const root=await openAbsoluteDirectory(grant.path);handles.push(root);
@@ -318,15 +334,18 @@ export async function cleanupPublication(workRoot,runId,shares) {
     if(JSON.stringify(ancestors)!==JSON.stringify(record.ancestors))return false;
     if(!sameIdentity(await parent.stat(),record.parentIdentity))return false;
     await shares.authorize(record.executionUid,await fs.realpath(anchored(parent,'')),'write');
-    const workspace=await openDirectoryAt(parent,'.proxmox-backup-restore',DIRECTORY_FLAGS);handles.push(workspace);
+    const workspace=await openDirectoryAt(parent,workspaceName,DIRECTORY_FLAGS).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+    if(!workspace)return true;
+    handles.push(workspace);
     const ws=await workspace.stat();if(!sameIdentity(ws,record.workspace)||ws.uid!==process.geteuid()||(ws.mode&0o7777)!==0o700)return false;
     const name='.pb-publish-'+runId;
     const stat=await fs.lstat(anchored(workspace,name)).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
-    if(!stat)return true;
-    if(!stat.isDirectory()||stat.uid!==process.geteuid()||(stat.mode&0o7777)!==0o700)return false;
-    if(record.payload){if(!sameIdentity(stat,record.payload))return false;await fs.rm(anchored(workspace,name),{recursive:true,force:true});}
-    else await fs.rmdir(anchored(workspace,name));
-    return true;
+    if(stat){
+      if(!stat.isDirectory()||stat.uid!==process.geteuid()||(stat.mode&0o7777)!==0o700)return false;
+      if(record.payload){if(!sameIdentity(stat,record.payload))return false;await fs.rm(anchored(workspace,name),{recursive:true,force:true});}
+      else await fs.rmdir(anchored(workspace,name));
+    }
+    return legacy||await removeEmptyWorkspace(parent,workspaceName,workspace);
   }catch{return false;}
   finally{for(const handle of handles.reverse())await handle.close();}
 }
@@ -348,7 +367,7 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
   try {
     requirePlatformAndAuthorization(authorize);
     assertRelative(relative);
-    if (relative.split('/').includes('.proxmox-backup-restore')) throw failure('invalid_path');
+    if (relative.split('/').some(part => part === '.proxmox-backup-restore' || part.startsWith('.proxmox-backup-restore-'))) throw failure('invalid_path');
     const parts = relative.split('/');
     const name = parts.pop();
     root = await openAbsoluteDirectory(rootPath);
@@ -380,7 +399,7 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
       if(session&&publication){
         const ancestors=[],verified=await walkDirectory(root,parts.join('/'),ancestors);
         try{if(!sameIdentity(await verified.stat(),identityOf(await parent.stat())))throw failure('unsafe_path');}finally{await verified.close();}
-        journal={ancestors,runId:publication.runId,shareId:publication.shareId,executionUid:publication.executionUid,parent:parts.join('/'),root:identityOf(await root.stat()),parentIdentity:identityOf(await parent.stat()),workspace:identityOf(await publicationParent.stat())};
+        journal={version:2,workspaceName:session.workspaceName,ancestors,runId:publication.runId,shareId:publication.shareId,executionUid:publication.executionUid,parent:parts.join('/'),root:identityOf(await root.stat()),parentIdentity:identityOf(await parent.stat()),workspace:identityOf(await publicationParent.stat())};
         await savePublication(publication.workRoot,journal);
       }
       destination = await createDirectory(publicationParent, cleanName);
@@ -426,6 +445,7 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
         // sanitized failure. The caller also owns this staging lifecycle.
         await fs.rm(anchored(publicationParent, cleanName), { recursive: true, force: true }).catch(() => {});
       }
+      if (session?.workspace) await removeEmptyWorkspace(parent,session.workspaceName,session.workspace);
     } finally {
       for (const handle of [destination, source, session?.workspace, privateParent, parent, root]) if (handle) await handle.close();
     }
