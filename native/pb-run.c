@@ -12,25 +12,50 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
+#include <limits.h>
 
 /* Own only this run. Subreaper adoption also catches descendants which change
  * process group; never search other users' processes by executable name. */
 static volatile sig_atomic_t stopping;
 static void stop(int sig) { (void)sig; stopping = 1; }
+/* New glibc headers redirect GNU scanf/strtol to GLIBC_2.38 symbols.
+ * Keep the existing helper ABI floor and reject overflowing PID values. */
+static int pid_digit(int *value, int c) {
+    if (c < '0' || c > '9' || *value > (INT_MAX - (c - '0')) / 10) return -1;
+    *value = *value * 10 + (c - '0');
+    return 0;
+}
+static int parse_pid(const char *text, pid_t *pid) {
+    int value = 0;
+    if (!*text) return -1;
+    for (; *text; text++) if (pid_digit(&value, *text)) return -1;
+    if (value <= 1) return -1;
+    *pid = (pid_t)value;
+    return 0;
+}
 static void kill_adopted(void) {
     char path[128];
     snprintf(path, sizeof(path), "/proc/self/task/%ld/children", (long)getpid());
     FILE *f = fopen(path, "r");
     if (!f) { stopping = 1; return; }
-    long pid;
-    while (fscanf(f, "%ld", &pid) == 1) if (pid > 1) kill((pid_t)pid, SIGKILL);
+    int c, value = 0, digits = 0;
+    while ((c = fgetc(f)) != EOF) {
+        if (c == ' ' || c == '\n' || c == '\t') {
+            if (digits && value > 1) kill((pid_t)value, SIGKILL);
+            value = 0; digits = 0;
+        } else {
+            if (pid_digit(&value, c)) { stopping = 1; break; }
+            digits = 1;
+        }
+    }
+    if (c == EOF && !ferror(f) && digits && value > 1) kill((pid_t)value, SIGKILL);
     fclose(f);
 }
 /* Pin the exact process before authenticating it. A numeric PID must never
  * be signalled after a /proc identity check without this reuse protection. */
 static int stop_existing(char **argv) {
-    pid_t pid = (pid_t)strtol(argv[2], NULL, 10);
-    if (pid <= 1) return 64;
+    pid_t pid;
+    if (parse_pid(argv[2], &pid)) return 64;
     int fd = (int)syscall(SYS_pidfd_open, pid, 0);
     if (fd < 0) return 73;
     char path[128], line[4096], boot[128];
