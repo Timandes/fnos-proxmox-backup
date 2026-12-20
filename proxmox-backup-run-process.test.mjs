@@ -24,6 +24,14 @@ async function setup(spawnOverride){
  return {dir,manager,plan};
 }
 async function until(fn){for(let i=0;i<250;i++){if(await fn())return;await delay(20);}assert.fail('Timed out waiting for actual process state');}
+async function launchAfterCleanup(manager,plan){
+ let handle;
+ await until(async()=>{
+  try{handle=await manager.launch(plan);return true;}
+  catch(error){assert.equal(error.message,'Run cleanup is pending');return false;}
+ });
+ return handle;
+}
 async function pids(file){return (await readFile(file,'utf8').catch(()=>'' )).trim().split('\n').filter(Boolean).map(Number);}
 function gone(pid){try{process.kill(pid,0);return false;}catch(e){if(e.code==='ESRCH')return true;throw e;}}
 async function assertGone(ids){await until(()=>ids.every(gone));for(const pid of ids)assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});}
@@ -150,12 +158,15 @@ test('recover_waits_for_the_active_handle_finalizer_before_cleaning_reaped_lease
   const secondResult=await second;assert.ok(secondResult.length===0||secondResult[0].exited===true);
   await handle.exited;assert.equal((await handle.result).state,'succeeded');
   await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
-  const next=await s.manager.launch({...s.plan,config:{...s.plan.config,finish:false}});await next.terminate('cleanup');
+  const next=await launchAfterCleanup(s.manager,{...s.plan,config:{...s.plan.config,finish:false}});await next.terminate('cleanup');
  }finally{releaseClose?.();await s.manager.close().catch(()=>{});await rm(s.dir,{recursive:true,force:true});}
 });
 
-test('recover_releases_complete_prior_boot_lease_without_signalling_reused_processes',linux,async()=>{
+test('recover_releases_complete_prior_boot_lease_without_signalling_reused_processes',linux,async t=>{
+ const fs=await import('node:fs/promises'),{syncBuiltinESMExports}=await import('node:module');
  const s=await setup();const other=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ const openOriginal=fs.default.open;let releaseSync,syncBlocked=false;
+ const syncGate=new Promise(resolve=>{releaseSync=resolve;});
  try{
   await s.manager.recover();
   const text=await readFile(`/proc/${other.pid}/stat`,'utf8'),fields=text.slice(text.lastIndexOf(')')+2).split(' ');
@@ -163,10 +174,21 @@ test('recover_releases_complete_prior_boot_lease_without_signalling_reused_proce
   const oldBoot=currentBoot==='11111111-1111-4111-8111-111111111111'?'22222222-2222-4222-8222-222222222222':'11111111-1111-4111-8111-111111111111';
   const lease={runId:'run-1',bootId:oldBoot,pid:other.pid,startTime:fields[19],pgid:other.pid,workerStartTime:fields[19],supervisorPgid:Number(fields[2])};
   await writeFile(join(s.dir,'runs','run-1.json'),JSON.stringify(lease),{mode:0o600});
+  t.mock.method(fs.default,'open',async(...args)=>{
+   const fd=await openOriginal(...args);
+   if(args[0]===join(s.dir,'runs')){const sync=fd.sync.bind(fd);fd.sync=async()=>{
+    if((await readdir(join(s.dir,'runs'))).length===0){syncBlocked=true;await syncGate;}
+    return sync();
+   };}return fd;
+  });syncBuiltinESMExports();
   assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true,cleanupPending:true}]);
   assert.equal(gone(other.pid),false);await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
-  const h=await s.manager.launch(s.plan);await h.terminate('cleanup');
- }finally{other.kill('SIGKILL');await cleanup(s);}
+  await until(()=>syncBlocked);
+  // Unlinking the last file precedes directory fsync and reservation release.
+  await assert.rejects(s.manager.launch(s.plan),/^Error: Run cleanup is pending$/);
+  releaseSync();
+  const h=await launchAfterCleanup(s.manager,s.plan);await h.terminate('cleanup');
+ }finally{releaseSync();t.mock.restoreAll();syncBuiltinESMExports();other.kill('SIGKILL');await cleanup(s);}
 });
 
 test('historical_boot_recovery_keeps_incomplete_or_untrusted_lease_files',linux,async()=>{
@@ -244,7 +266,7 @@ for(const failedSuffix of ['.json','.reaped'])test('fresh_manager_recovers_inter
   s.manager=createRunProcessManager({stateDir:s.dir,workerPath:fixture});
   const recovered=await s.manager.recover();assert.equal(recovered[0]?.exited,true,'Durable proof must survive interrupted metadata cleanup');
   await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
-  const next=await s.manager.launch(s.plan);await next.ready;await next.terminate('test');
+  const next=await launchAfterCleanup(s.manager,s.plan);await next.ready;await next.terminate('test');
   await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
  }finally{t.mock.restoreAll();syncBuiltinESMExports();await cleanup(s);}
 });
@@ -272,7 +294,7 @@ test('launch_reclaims_only_its_trusted_orphan_proof_without_stopping_other_run',
   await assert.rejects(s.manager.launch(s.plan),/Existing run proof/);
   await until(async()=>{try{await stat(proof);return false;}catch(error){return error.code==='ENOENT';}});
   assert.ok((await pids(join(s.dir,'other-pids'))).every(pid=>!gone(pid)));
-  const next=await s.manager.launch(s.plan);await next.ready;await next.terminate('test');await other.terminate('test');
+  const next=await launchAfterCleanup(s.manager,s.plan);await next.ready;await next.terminate('test');await other.terminate('test');
   await until(async()=>(await readdir(join(s.dir,'runs'))).length===0);
  }finally{await cleanup(s);}
 });
@@ -295,7 +317,7 @@ for(const fault of ['proof-unlink','last-directory-sync'])test('same_manager_ret
   assert.deepEqual(await readdir(directory),fault==='proof-unlink'?['run-1.reaped']:[]);
   t.mock.restoreAll();syncBuiltinESMExports();
   assert.deepEqual(await s.manager.recover(),[{runId:'run-1',exited:true,cleanupPending:true}],'Explicit recovery owns pending state even without a lease or proof');
-  let next;await until(async()=>{try{next=await s.manager.launch(s.plan);return true;}catch(error){assert.match(error.message,/cleanup is pending/);return false;}});
+  const next=await launchAfterCleanup(s.manager,s.plan);
   await next.ready;await next.terminate('test');await until(async()=>(await readdir(directory)).length===0);
  }finally{t.mock.restoreAll();syncBuiltinESMExports();await cleanup(s);}
 });
