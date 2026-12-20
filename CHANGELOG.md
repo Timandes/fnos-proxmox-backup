@@ -1,5 +1,10 @@
 # ChangeLog
 
+## [0.2.1] - 2026-12-20
+
+- 将完整应用介绍写入 FPK manifest 的 `desc`，将本版及 0.2 系列更新说明写入 `changelog`，供飞牛上传后直接展示。
+- 同步 npm、lockfile 与 FPK 版本为 0.2.1；功能与运行行为沿用 0.2.0。
+
 ## [0.2.0] - 2026-12-20
 
 本版汇总自正式 0.1.0 以来的功能与修复。0.2.0–0.2.3 曾用于本轮开发验收，正式版本统一为 0.2.0；历史验收文档保留原编号。
@@ -59,3 +64,5 @@
 [0.1.0]: https://github.com/Timandes/fnos-proxmox-backup/releases/tag/v0.1.0
 
 [0.2.0]: https://github.com/Timandes/fnos-proxmox-backup/releases/tag/v0.2.0
+
+[0.2.1]: https://github.com/Timandes/fnos-proxmox-backup/releases/tag/v0.2.1
