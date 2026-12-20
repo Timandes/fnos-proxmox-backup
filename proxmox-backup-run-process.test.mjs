@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,readdir,rm,stat,chmod,link,symlink} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 const linux={skip:process.platform!=='linux'?'Run supervisor requires Linux':false};
+test('native_stop_rejects_invalid_pid_before_process_lookup',linux,()=>{
+ for(const pid of ['', '0', '1', '-2', '+2', '2suffix', '2147483648', '999999999999999999999999999']){
+  const child=spawnSync(fileURLToPath(new URL('./bin/pb-run',import.meta.url)),['--stop',pid,'0','invalid-boot'],{timeout:5000});
+  assert.ifError(child.error);
+  assert.equal(child.status,64,`Invalid PID must be rejected: ${JSON.stringify(pid)}`);
+ }
+});
 const fixture=new URL('./test-fixtures/run-process.mjs',import.meta.url).pathname;
 async function setup(spawnOverride){
  const dir=await mkdtemp(join(tmpdir(),'pb-run-test-'));

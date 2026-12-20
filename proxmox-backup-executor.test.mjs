@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createExecutor} from './proxmox-backup-executor.mjs';
-import {fixture,flush,until} from './test-fixtures/executor.mjs';
+import {fixture,flush,until,deferred} from './test-fixtures/executor.mjs';
 test('manual_bypasses_two_scheduled_slots', async t=>{
   const f=await fixture(t, createExecutor);
   for(let i=0; i<2; i++){
@@ -363,15 +363,29 @@ test('queued_timeout_consumes_budget_without_a_process', async t=>{
 
 test('same_real_restore_destination_is_busy_across_tasks', async t=>{
   const f=await fixture(t, createExecutor);
+  const releaseWrite=deferred(), settleRun=f.store.settleRun;
+  let busyWrite=false;
+  f.store.settleRun=async(id,options)=>{
+    if(options.patch.detail==='operation_busy'){
+      busyWrite=true;
+      await releaseWrite.promise;
+    }
+    return settleRun(id,options);
+  };
   const a=await f.task({
     type:'restore'
   }), b=await f.task({
     type:'restore'
   });
   await f.executor.submit(f.request(a));
-  await flush();
+  await until(()=>f.handles.length===1);
   const r=await f.executor.submit(f.request(b));
-  await flush();
+  try{
+    // A receipt precedes background persistence, including on a busy disk.
+    await until(()=>busyWrite);
+    assert.equal((await f.store.getRun(b.id,r.id)).state,'queued');
+  }finally{releaseWrite.resolve();}
+  await until(async()=>(await f.store.getRun(b.id,r.id)).state==='failed');
   assert.equal((await f.store.getRun(b.id, r.id)).detail, 'operation_busy');
   await until(()=>f.handles.length>=1);
   assert.equal(f.handles.length, 1);
