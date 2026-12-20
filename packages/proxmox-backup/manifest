@@ -1,7 +1,8 @@
 appname=proxmox-backup
-version=0.2.0
+version=0.2.1
 display_name=Proxmox Backup
-desc=Proxmox Backup 目标管理、定时与手动备份、快照与新目录恢复
+desc=在飞牛 fnOS 上管理 Proxmox Backup Server（PBS）备份目标与任务，支持连接测试、手动备份、定时备份、快照查询，以及恢复到同卷或跨卷的新目录。定时支持每日、每周、每月、月底和 Cron，可设置时区、并发上限、超时与任务冲突策略，并查看执行记录。按飞牛共享授权和用户 ACL 检查文件访问，恢复不覆盖已有目录。凭据明文保存在应用账户私有 SQLite 中，多个管理员共享应用数据；不提供覆盖恢复、保留清理、VM 备份或客户端备份加密。本应用为第三方产品，并非飞牛或 Proxmox 官方产品。
+changelog=0.2.1：完善应用介绍和版本更新说明。 0.2 系列功能与修复： 1. 新增应用内定时备份：支持每日、每周、每月、月底、Cron 和时区设置，可预览未来三次执行时间，关闭页面后仍按计划执行。 2. 新增独立恢复任务与统一执行记录，支持查看运行状态、再次执行恢复，以及定时并发、排队、超时、跳过或停止旧执行后替换。 3. 升级保留目标、凭据、任务与历史记录，新增数据库一致性迁移副本。 4. 修复 fnOS 同设备号跨目录恢复、Windows ACL 权限兼容及恢复导航；恢复工作区随机创建，重启按清单与目录身份清理。 5. 修复 HTTP 会话状态竞争、编辑草稿和进程回收问题，扩展双 Node 22、定时执行、跨卷恢复和实际安装包回归。
 maintainer=Timandes
 maintainer_url=https://github.com/Timandes/fnos-proxmox-backup
 distributor=Timandes
