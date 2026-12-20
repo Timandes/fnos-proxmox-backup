@@ -1,7 +1,7 @@
 appname=proxmox-backup
-version=0.2.3
+version=0.2.0
 display_name=Proxmox Backup
-desc=Proxmox Backup 目标管理、手动备份、快照与新目录恢复
+desc=Proxmox Backup 目标管理、定时与手动备份、快照与新目录恢复
 maintainer=Timandes
 maintainer_url=https://github.com/Timandes/fnos-proxmox-backup
 distributor=Timandes
