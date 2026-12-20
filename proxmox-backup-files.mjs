@@ -373,23 +373,45 @@ export async function publishRestore(rootPath, relative, restoredPath, authorize
       session = await publisherSession(publishPath, privateParent, parent, cleanName, name);
       publicationParent = session.workspace;
     }
-    // New payloads are created only inside a pinned private parent. Shared
-    // workspace names and competing final destinations are never chmodded.
-    let journal;
-    if(session&&publication){
-      const ancestors=[],verified=await walkDirectory(root,parts.join('/'),ancestors);
-      try{if(!sameIdentity(await verified.stat(),identityOf(await parent.stat())))throw failure('unsafe_path');}finally{await verified.close();}
-      journal={ancestors,runId:publication.runId,shareId:publication.shareId,executionUid:publication.executionUid,parent:parts.join('/'),root:identityOf(await root.stat()),parentIdentity:identityOf(await parent.stat()),workspace:identityOf(await publicationParent.stat())};
-      await savePublication(publication.workRoot,journal);
+    async function preparePublication() {
+      // New payloads are created only inside a pinned private parent. Shared
+      // workspace names and competing final destinations are never chmodded.
+      let journal;
+      if(session&&publication){
+        const ancestors=[],verified=await walkDirectory(root,parts.join('/'),ancestors);
+        try{if(!sameIdentity(await verified.stat(),identityOf(await parent.stat())))throw failure('unsafe_path');}finally{await verified.close();}
+        journal={ancestors,runId:publication.runId,shareId:publication.shareId,executionUid:publication.executionUid,parent:parts.join('/'),root:identityOf(await root.stat()),parentIdentity:identityOf(await parent.stat()),workspace:identityOf(await publicationParent.stat())};
+        await savePublication(publication.workRoot,journal);
+      }
+      destination = await createDirectory(publicationParent, cleanName);
+      if(journal)await savePublication(publication.workRoot,{...journal,payload:identityOf(await destination.stat())});
+      const count = { files: 0, bytes: 0, entries: 0 };
+      await copyDirectory(source, destination, authorize, count, signal);
+      if(signal?.aborted)throw failure('operation_interrupted');
+      await authorizeHandle(parent, 'write', authorize);
+      return count;
     }
-    destination = await createDirectory(publicationParent, cleanName);
-    if(journal)await savePublication(publication.workRoot,{...journal,payload:identityOf(await destination.stat())});
-    const count = { files: 0, bytes: 0, entries: 0 };
-    await copyDirectory(source, destination, authorize, count, signal);
-    if(signal?.aborted)throw failure('operation_interrupted');
-    await authorizeHandle(parent, 'write', authorize);
+    let count = await preparePublication();
     if (session) await session.publish();
-    else await atomicPublish(publishPath, privateParent, cleanName, parent, name);
+    else {
+      try { await atomicPublish(publishPath, privateParent, cleanName, parent, name); }
+      catch (error) {
+        if (error.code !== 'cross_filesystem') throw error;
+        // Equal device IDs do not guarantee rename compatibility (e.g. fnOS
+        // application/user directory boundaries). EXDEV proves no publication
+        // happened: retry only through the existing target-private protocol.
+        const previous = destination;
+        destination = undefined;
+        await previous.close();
+        await fs.rm(anchored(privateParent, cleanName), { recursive: true, force: true });
+        if(signal?.aborted)throw failure('operation_interrupted');
+        await authorizeHandle(parent, 'write', authorize);
+        session = await publisherSession(publishPath, privateParent, parent, cleanName, name);
+        publicationParent = session.workspace;
+        count = await preparePublication();
+        await session.publish();
+      }
+    }
     published = true;
     return { files: count.files, bytes: count.bytes };
   } catch (error) {

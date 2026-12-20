@@ -201,3 +201,51 @@ test('empty_task_workspace_saves_scheduled_concurrency_through_BackupApp',async 
   assert(dom.container.textContent.includes('设置已保存；已开始执行保留原配置。'));
  }finally{await dom.close();}
 });
+
+test('accepted_restore_opens_its_task_execution_records', async t => {
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');
+ const snapshot={snapshot:'host/gui-a/2030-01-01T00:00:00Z',archives:['data.pxar']};
+ const restore={...base,id:'r',name:'Restore from A',type:'restore',expectedRevision:'b'.repeat(64),config:{snapshot:snapshot.snapshot,archive:'data.pxar',destinationShareId:'dest',destination:'new-copy',sourceTaskId:'a'}};
+ const run={id:'restore-run',taskId:'r',kind:'restore',trigger:'manual',state:'queued'};
+ let tasks=[base];
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  const name=url.replace('./api/','');
+  if(options.method==='POST'&&name==='tasks/a/restore'){
+   tasks=[base,restore];
+   return {ok:true,status:202,json:async()=>({task:restore,run})};
+  }
+  const values={status:{},tasks:{tasks},targets:{targets:[{id:'target',revision:1,credentialConfigured:true}]},shares:{shares:[{id:'dest',label:'Restore destination',readable:true,writable:true}]},scheduling:{available:true},settings:{scheduledConcurrency:2},'tasks/a/snapshots':{snapshots:[snapshot]},'tasks/r/runs':{runs:[run]}};
+  return {ok:true,headers:{get:()=>null},json:async()=>values[name]??{runs:[]}};
+ });
+ const dom=await mount(BackupApp,{secure:true,embedded:false});
+ try{
+  await dom.click(button(dom.container,'快照与恢复'));
+  await dom.click(button(dom.container,'读取快照'));
+  await dom.submit(dom.container.querySelector('form'));
+  await dom.click(button(dom.container,'恢复到新目录'));
+  await dom.change(dom.container.querySelector('[aria-label="快照归档"]'),'data.pxar');
+  await dom.change(dom.container.querySelector('[aria-label="恢复目标共享"]'),'dest');
+  await dom.change(dom.container.querySelector('[name="destination"]'),'new-copy');
+  await dom.submit(dom.container.querySelector('form'));
+  await dom.submit(dom.container.querySelector('form'));
+  await dom.flush();
+  assert.equal(dom.container.querySelector('main h1').textContent,'备份任务');
+  assert.equal(dom.container.querySelector('tr[aria-selected="true"] .task-link').textContent,'Restore from A');
+  assert.equal(dom.container.querySelector('[role="tab"][aria-selected="true"]').textContent,'运行记录');
+  assert(dom.container.textContent.includes('执行请求已受理'));
+ }finally{await dom.close();}
+});
+
+test('snapshots_navigation_from_restore_selects_its_source_backup', async t => {
+ const {BackupApp}=await vite.ssrLoadModule('/src/proxmox-backup-app.jsx');
+ const restore={...base,id:'r',name:'Restore from A',type:'restore',config:{snapshot:'host/gui-a/2030-01-01T00:00:00Z',archive:'data.pxar',destinationShareId:'dest',destination:'new-copy',sourceTaskId:'a'}};
+ const posts=[];
+ mockAPI(t,[restore,{...base,id:'b',name:'Backup B'},base],[],posts);
+ const dom=await mount(BackupApp,{secure:true,embedded:false});
+ try{
+  await dom.click(button(dom.container,'快照与恢复'));
+  assert.equal(dom.container.querySelector('[aria-label="当前任务"]')?.value,'a');
+  assert(!dom.container.textContent.includes('还没有备份任务'));
+  assert.equal(posts.length,0,'navigation does not start a backup or restore');
+ }finally{await dom.close();}
+});

@@ -94,7 +94,13 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
   function transition(action){if(busy)return;if(dirty){pending.current=action;setConfirm(true);}else action();}
   function close(){transition(()=>{setPanel(null);setDirty(false);});}
   function open(kind,extra={}){transition(()=>{setPanel({kind,expectedRevision:task?.expectedRevision,targetRevision:data.targets.find(a=>a.id===extra.targetId)?.revision,...extra});setDirty(false);setNotice('');setPanelError('');});}
-  function navigate(next){transition(()=>{setPage(next);setPanel(null);setDirty(false);setNotice('');});}
+  function navigate(next){transition(()=>{
+    if(next==='snapshots'&&task?.type!=='backup'){
+      const source=data.tasks.find(t=>t.type==='backup'&&t.id===task?.config.sourceTaskId)??data.tasks.find(t=>t.type==='backup');
+      if(source){setSelected(source.id);if(snapshots?.taskId!==source.id)setSnapshots(null);}
+    }
+    setPage(next);setPanel(null);setDirty(false);setNotice('');
+  });}
   function choose(id){transition(()=>{setSelected(id);setSnapshots(null);setPanel(null);setDirty(false);setTab('overview');});}
   async function saveTask(body){
     if(requestLock.current)return;requestLock.current=true;setBusy('save');
@@ -120,7 +126,7 @@ export function BackupApp({secure:originAllowed=typeof location!=='undefined'&&[
         setAllRuns(runs=>[result.run,...runs.filter(r=>r.id!==result.run.id)]);
         requestLock.current=false;setBusy('');
         setPanel(null);setNotice('执行请求已受理，最终结果请查看执行记录。');
-        if(result.task)setSelected(result.task.id);
+        if(result.task){setSelected(result.task.id);setPage('tasks');setTab('runs');}
         void refresh({force:true}).then(()=>{if(mounted.current&&result.task)setSelected(result.task.id);});
       }
     }catch(error){if(mounted.current&&!handleError(error)){const valid=await refresh();if(valid)setPanel({kind:'result',operation:kind,ok:false,code:error.code,restore:kind==='restore'?{snapshot:oldPanel.snapshot,body}:null});}}

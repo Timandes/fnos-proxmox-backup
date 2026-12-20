@@ -19,6 +19,17 @@ const errorCode = (code, status) => (error) => {
 const permit = async () => {};
 const nativePublisher = fileURLToPath(new URL('./bin/pb-publish', import.meta.url));
 
+async function sameDeviceExdevPublisher(base) {
+  const publishPath = path.join(base, 'same-device-exdev-publisher');
+  const trace = path.join(base, 'publisher-attempts');
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  await fs.writeFile(publishPath, '#!/bin/sh\n' +
+    `printf '%s\\n' "$1" >> ${quote(trace)}\n` +
+    'if [ "$1" != "--session" ]; then exit 18; fi\n' +
+    `exec ${quote(nativePublisher)} "$@"\n`, { mode: 0o700 });
+  return { publishPath, trace };
+}
+
 async function fixture(t) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'pb-files-test-'));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
@@ -352,6 +363,64 @@ test('missing or failed publisher never falls back to a shared-directory copy', 
     assert.equal((await fs.readdir(base)).some((name) => name.startsWith('.pb-publish-')), false);
   }
   assert.equal(await fs.readFile(path.join(restored, 'data'), 'utf8'), 'synthetic');
+});
+
+test('same_device_EXDEV publishes through a private target workspace with a recovery journal', { skip: !linux }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const { publishPath, trace } = await sameDeviceExdevPublisher(f.base);
+  assert.equal((await fs.stat(f.base)).dev, (await fs.stat(f.share)).dev);
+  const publication = { runId: 'same-device-exdev', executionUid: process.getuid(), shareId: 'synthetic-grant', workRoot: f.stage };
+
+  assert.deepEqual(await subject.publishRestore(f.share, 'new-copy', f.restored, permit, { publishPath, publication }), { files: 2, bytes: 31 });
+
+  assert.deepEqual(await hashes(path.join(f.share, 'new-copy')), await hashes(f.restored));
+  assert.deepEqual((await fs.readFile(trace, 'utf8')).trim().split('\n'), ['.pb-publish-same-device-exdev', '--session']);
+  assert.deepEqual(await fs.readdir(path.join(f.share, '.proxmox-backup-restore')), []);
+  assert.equal((await fs.readdir(f.base)).some(name => name.startsWith('.pb-publish-')), false);
+  const journal = JSON.parse(await fs.readFile(path.join(f.stage, 'publication.json'), 'utf8'));
+  assert.equal(journal.runId, publication.runId);
+  assert.equal(journal.shareId, publication.shareId);
+  assert.equal(journal.executionUid, process.getuid());
+  assert.equal(journal.parent, '');
+  assert.equal(journal.root.ino, String((await fs.stat(f.share)).ino));
+  assert(journal.payload?.ino);
+});
+
+test('same_device_EXDEV keeps a competing destination unchanged', { skip: !linux }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const { publishPath, trace } = await sameDeviceExdevPublisher(f.base);
+  let inserted = false;
+  const authorize = async (_name, access) => {
+    if (access !== 'write' || inserted || !await fs.stat(trace).catch(() => null)) return;
+    inserted = true;
+    await fs.mkdir(path.join(f.share, 'new-copy'), { mode: 0o755 });
+    await fs.writeFile(path.join(f.share, 'new-copy', 'keep'), 'existing content');
+  };
+
+  await assert.rejects(subject.publishRestore(f.share, 'new-copy', f.restored, authorize, { publishPath }), errorCode('target_exists', 409));
+
+  assert.equal(inserted, true);
+  assert.deepEqual(await fs.readdir(path.join(f.share, 'new-copy')), ['keep']);
+  assert.equal(await fs.readFile(path.join(f.share, 'new-copy', 'keep'), 'utf8'), 'existing content');
+  assert.deepEqual(await fs.readdir(path.join(f.share, '.proxmox-backup-restore')), []);
+});
+
+test('same_device_EXDEV rechecks authorization before creating a target workspace', { skip: !linux }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const { publishPath, trace } = await sameDeviceExdevPublisher(f.base);
+  const authorize = async (_name, access) => {
+    if (access === 'write' && await fs.stat(trace).catch(() => null)) throw new Error('revoked');
+  };
+
+  await assert.rejects(subject.publishRestore(f.share, 'new-copy', f.restored, authorize, { publishPath }), errorCode('authorization_required', 403));
+
+  await assert.rejects(fs.stat(path.join(f.share, 'new-copy')), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(path.join(f.share, '.proxmox-backup-restore')), { code: 'ENOENT' });
+  assert.equal((await fs.readdir(f.base)).some(name => name.startsWith('.pb-publish-')), false);
+  assert.equal((await fs.readFile(trace, 'utf8')).includes('--session'), false);
 });
 
 test('a different but unwritable filesystem fails closed before any publication', { skip: !linux }, async (t) => {
