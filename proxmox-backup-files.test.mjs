@@ -423,6 +423,27 @@ test('same_device_EXDEV rechecks authorization before creating a target workspac
   assert.equal((await fs.readFile(trace, 'utf8')).includes('--session'), false);
 });
 
+test('trimacl_new_workspace_enforces_private_mode_before_publication', { skip: !linux || !process.env.PB_TRIMACL_TEST_ROOT }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const share = await fs.mkdtemp(path.join(process.env.PB_TRIMACL_TEST_ROOT, 'native-acl-regression-'));
+  t.after(() => fs.rm(share, { recursive: true, force: true }));
+  assert.equal((await fs.stat(share)).mode & 0o777, 0, 'this fixture requires actual fnOS inherited Windows ACLs');
+  assert.notEqual((await fs.stat(f.base)).dev, (await fs.stat(share)).dev);
+
+  assert.deepEqual(await subject.publishRestore(share, 'new-copy', f.restored, permit), { files: 2, bytes: 31 });
+
+  const workspace = path.join(share, '.proxmox-backup-restore');
+  const before = await fs.stat(workspace);
+  assert.equal(before.uid, process.getuid());
+  assert.equal(before.mode & 0o7777, 0o700);
+  assert.deepEqual(await hashes(path.join(share, 'new-copy')), await hashes(f.restored));
+  await subject.publishRestore(share, 'second-copy', f.restored, permit);
+  assert.equal((await fs.stat(workspace)).ino, before.ino);
+  assert.deepEqual(await hashes(path.join(share, 'second-copy')), await hashes(f.restored));
+  assert.deepEqual(await fs.readdir(workspace), []);
+});
+
 test('a different but unwritable filesystem fails closed before any publication', { skip: !linux }, async (t) => {
   const { restored, base } = await fixture(t);
   if ((await fs.stat('/proc')).dev === (await fs.stat(base)).dev) return t.skip('requires distinct proc filesystem');

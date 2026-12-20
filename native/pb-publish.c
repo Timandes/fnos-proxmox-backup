@@ -28,12 +28,28 @@ static int session(const char *payload, const char *target, const struct stat *t
      * shared parent. Never chmod or recursively remove a shared entry. */
     const char *name = ".proxmox-backup-restore";
     umask(0077);
-    if (mkdirat(5, name, 0700) != 0 && errno != EEXIST) return errno == ENOSPC || errno == EDQUOT ? 28 : 1;
+    int created = mkdirat(5, name, 0700) == 0;
+    if (!created && errno != EEXIST) return errno == ENOSPC || errno == EDQUOT ? 28 : 1;
     int fd = openat(5, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat workspace;
     if (fd < 0) return 20;
     if (fstat(fd, &workspace) != 0 || workspace.st_uid != geteuid() ||
-        (workspace.st_mode & 07777) != 0700 || workspace.st_dev != target_parent->st_dev) {
+        workspace.st_dev != target_parent->st_dev) {
+        close(fd); return 20;
+    }
+    if (created) {
+        /* fnOS inherited Windows ACLs may mask mkdir's requested mode. Set the
+         * mode only on our new, owned, pinned inode; never repair an existing
+         * shared workspace or follow its possibly replaced pathname. */
+        struct stat entry;
+        if (fstatat(5, name, &entry, AT_SYMLINK_NOFOLLOW) != 0 ||
+            entry.st_dev != workspace.st_dev || entry.st_ino != workspace.st_ino ||
+            fchmod(fd, 0700) != 0 || fstat(fd, &workspace) != 0) {
+            close(fd); return 20;
+        }
+    }
+    if (workspace.st_uid != geteuid() || workspace.st_dev != target_parent->st_dev ||
+        (workspace.st_mode & 07777) != 0700) {
         close(fd); return 20;
     }
     if (fd != 6) {
