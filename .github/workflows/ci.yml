@@ -54,6 +54,8 @@ jobs:
       - run: npm run build
       - name: Backend, gateway, UI and native helper regressions
         run: npm test
+      - name: Real scheduling migration and execution lifecycle
+        run: node scripts/check-proxmox-backup-scheduling.mjs "$GITHUB_WORKSPACE"
       - name: Install locked isolated browser tools
         timeout-minutes: 8
         run: |
@@ -67,7 +69,6 @@ jobs:
           node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE" --http
           node scripts/check-proxmox-backup-workflow-browser.mjs "$GITHUB_WORKSPACE" --http --cross-filesystem
       - name: Verify official isolated Linux fnpack
-        if: matrix.node == '22'
         env:
           PB_FNPACK_URL: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
           PB_FNPACK_SHA256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
@@ -77,10 +78,8 @@ jobs:
           printf '%s  %s\n' "$PB_FNPACK_SHA256" "$PB_FNPACK" | sha256sum --check --strict
           chmod 0700 "$PB_FNPACK"
       - name: Build one unsigned test FPK with official fnpack
-        if: matrix.node == '22'
         run: bash scripts/build-proxmox-backup-fpk.sh "$RUNNER_TEMP/pb-fnpack-1.3.4-linux-amd64" "$RUNNER_TEMP/pb-test-fpk"
       - name: Accept the actual extracted test FPK
-        if: matrix.node == '22'
         env:
           PB_PLAYWRIGHT_MODULE: ${{ github.workspace }}/scripts/browser-tools/node_modules/playwright
         run: |

@@ -5,30 +5,67 @@ import {isAbsolute,join,normalize} from 'node:path';
 import {RUN_DETAILS} from './proxmox-backup-errors.mjs';
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const keys=new Set(['taskId','id','kind','trigger','state','startedAt','finishedAt','detail','snapshot','archive','destination','shareId']);
-const states=new Set(['running','succeeded','failed','interrupted','skipped']);
+const v2Fields=['requestSeq','triggerKey','triggeredByUid','executionUid','requestedAt','scheduledAt','triggeredAt','nextScheduledAt','deadlineAt','previousRunId','recordOrigin'];
+const keys=new Set(['taskId','id','kind','trigger','state','startedAt','finishedAt','detail','snapshot','archive','destination','shareId',...v2Fields]);
+const states=new Set(['queued','running','stopping','succeeded','failed','interrupted','skipped','cancelled','timed_out','expired']);
+const active=new Set(['queued','running','stopping']);
 const fail=(code='storage_unavailable',status=503)=>{throw Object.assign(new Error(code),{code,status});};
 const copy=value=>JSON.parse(JSON.stringify(value));
 const timestamp=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().replace('.000Z','Z')===value.replace('.000Z','Z');
 const relativePath=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/^[\/]|[\\\x00-\x1f\x7f]/.test(value)&&value.split('/').every(part=>part&&part!=='.'&&part!=='..');
-const newest=(a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt)||b.id.localeCompare(a.id);
+const newest=(a,b)=>Date.parse(b.requestedAt??b.startedAt)-Date.parse(a.requestedAt??a.startedAt)||b.id.localeCompare(a.id);
 const maxBytes=1024*1024;
 
-export function validateRun(run){
-  if(!run||typeof run!=='object'||Array.isArray(run)||Object.keys(run).some(key=>!keys.has(key))||
+export function validSnapshot(value){
+  if(typeof value!=='string')return false;
+  const match=/^host\/gui-([a-f0-9-]+)\/(.+)$/.exec(value);
+  return !!match&&uuid.test(match[1])&&timestamp(match[2]);
+}
+const uid=value=>Number.isSafeInteger(value)&&value>=0&&value<=0xfffffffe;
+const nullable=(value,check)=>value==null||check(value);
+const textKey=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
+
+/**
+ * No options preserves the v1 JSON-history reader contract (including system).
+ * Unified callers pass legacy:false (the model default); only migration passes
+ * legacy:true, normalizing unknown v2 facts to null without inferring them.
+ */
+export function validateRun(run,{taskType,legacy}={}){
+  if(!run||typeof run!=='object'||Array.isArray(run)||Reflect.ownKeys(run).some(key=>!keys.has(key))||
       typeof run.taskId!=='string'||typeof run.id!=='string'||!uuid.test(run.taskId)||!uuid.test(run.id)||!['backup','restore'].includes(run.kind)||
-      !['manual','schedule','system'].includes(run.trigger)||!states.has(run.state)||!timestamp(run.startedAt)||
-      run.state==='running'&&run.finishedAt!==undefined||run.state!=='running'&&!timestamp(run.finishedAt)||
-      run.finishedAt!==undefined&&(!timestamp(run.finishedAt)||Date.parse(run.finishedAt)<Date.parse(run.startedAt))||
-      run.detail!==undefined&&!RUN_DETAILS.has(run.detail)||
+      !['manual','schedule',...(legacy===false?[]:['system'])].includes(run.trigger)||!states.has(run.state)||
+      taskType!==undefined&&!['backup','restore'].includes(taskType)||
+      legacy!==true&&taskType!==undefined&&run.kind!==taskType||
+      run.detail!=null&&!RUN_DETAILS.has(run.detail)||
       run.archive!==undefined&&run.archive!=='data.pxar'||
       run.destination!==undefined&&!relativePath(run.destination)||
       run.shareId!==undefined&&(typeof run.shareId!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(run.shareId)))fail('invalid_run',400);
-  if(run.snapshot!==undefined){
-    const prefix='host/gui-'+run.taskId+'/';
-    if(typeof run.snapshot!=='string'||!run.snapshot.startsWith(prefix)||!timestamp(run.snapshot.slice(prefix.length)))fail('invalid_run',400);
+  if(run.snapshot!==undefined&&(!validSnapshot(run.snapshot)||run.kind==='backup'&&!run.snapshot.startsWith('host/gui-'+run.taskId+'/')))fail('invalid_run',400);
+  const v2=v2Fields.some(key=>Object.hasOwn(run,key));
+  if(v2&&legacy!==true&&run.trigger==='system')fail('invalid_run',400);
+  if(!v2){
+    // The old writer has no queued requests and always recorded an actual start.
+    if(!['running','succeeded','failed','interrupted','skipped'].includes(run.state)||!timestamp(run.startedAt)||
+        run.state==='running'&&run.finishedAt!==undefined||run.state!=='running'&&!timestamp(run.finishedAt)||
+        run.finishedAt!==undefined&&Date.parse(run.finishedAt)<Date.parse(run.startedAt))fail('invalid_run',400);
+  }else{
+    if(run.recordOrigin!==undefined&&run.recordOrigin!==(legacy===true?'legacy':'native')||
+        !nullable(run.requestSeq,value=>Number.isSafeInteger(value)&&value>0)||
+        !nullable(run.triggerKey,textKey)||!nullable(run.previousRunId,value=>typeof value==='string'&&uuid.test(value))||
+        !nullable(run.executionUid,uid)||!nullable(run.triggeredByUid,uid)||
+        ['requestedAt','scheduledAt','triggeredAt','nextScheduledAt','deadlineAt','startedAt','finishedAt'].some(key=>!nullable(run[key],timestamp))||
+        active.has(run.state)&&run.finishedAt!=null||!active.has(run.state)&&!timestamp(run.finishedAt)||
+        ['running','stopping','succeeded','timed_out'].includes(run.state)&&!timestamp(run.startedAt)||
+        (run.state==='queued'||legacy!==true&&['skipped','expired'].includes(run.state))&&run.startedAt!=null||
+        run.startedAt!=null&&run.finishedAt!=null&&Date.parse(run.finishedAt)<Date.parse(run.startedAt))fail('invalid_run',400);
+    if(legacy!==true&&(!Number.isSafeInteger(run.requestSeq)||!timestamp(run.requestedAt)||!timestamp(run.deadlineAt)||
+        run.trigger==='schedule'&&(!textKey(run.triggerKey)||!timestamp(run.scheduledAt)||!timestamp(run.triggeredAt)||!timestamp(run.nextScheduledAt)||Date.parse(run.nextScheduledAt)<=Date.parse(run.scheduledAt))))fail('invalid_run',400);
   }
-  return Object.fromEntries(Object.entries(run).filter(([,value])=>value!==undefined));
+  const result=Object.fromEntries(Object.entries(run).filter(([,value])=>value!==undefined));
+  if(legacy===true){
+    for(const key of v2Fields)result[key]=key==='recordOrigin'?'legacy':result[key]??null;
+  }
+  return result;
 }
 
 /** One store instance per workflow. Calls are serialized, including lazy initialization. */

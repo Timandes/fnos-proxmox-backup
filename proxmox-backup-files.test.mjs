@@ -18,6 +18,19 @@ const errorCode = (code, status) => (error) => {
 };
 const permit = async () => {};
 const nativePublisher = fileURLToPath(new URL('./bin/pb-publish', import.meta.url));
+const randomWorkspaces = async share => (await fs.readdir(share)).filter(name => name.startsWith('.proxmox-backup-restore-'));
+const assertNoWorkspaces = async share => assert.deepEqual(await randomWorkspaces(share), []);
+
+async function sameDeviceExdevPublisher(base) {
+  const publishPath = path.join(base, 'same-device-exdev-publisher');
+  const trace = path.join(base, 'publisher-attempts');
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  await fs.writeFile(publishPath, '#!/bin/sh\n' +
+    `printf '%s\\n' "$1" >> ${quote(trace)}\n` +
+    'if [ "$1" != "--session" ]; then exit 18; fi\n' +
+    `exec ${quote(nativePublisher)} "$@"\n`, { mode: 0o700 });
+  return { publishPath, trace };
+}
 
 async function fixture(t) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'pb-files-test-'));
@@ -239,14 +252,14 @@ test('native metadata ENOSPC and EDQUOT remain space failures at direct publish,
  for(const kind of ['direct','startup','commit'])for(const code of ['ENOSPC','EDQUOT'])await t.test(kind+' '+code,async t=>{
   const f=kind==='direct'?await fixture(t):await crossFixture(t);await twoFiles(f.restored);
   const c=path.join(f.base,'fault.c'),library=path.join(f.base,'fault.so'),wrapper=path.join(f.base,'fault-publisher');
-  const body=kind==='startup'?'int mkdirat(int fd,const char *name,mode_t mode){(void)fd;(void)name;(void)mode;errno=PB_TEST_ERRNO;return -1;}':'long syscall(long n,...){(void)n;errno=PB_TEST_ERRNO;return -1;}';
+  const body=kind==='startup'?'char *mkdtemp(char *name){(void)name;errno=PB_TEST_ERRNO;return 0;}':'long syscall(long n,...){(void)n;errno=PB_TEST_ERRNO;return -1;}';
   await fs.writeFile(c,'#include <errno.h>\n#include <sys/types.h>\n#include <unistd.h>\n'+body+'\n');
   execFileSync('cc',['-shared','-fPIC','-DPB_TEST_ERRNO='+code,c,'-o',library]);
   const quote=p=>"'"+p.replaceAll("'","'\\''")+"'";
   await fs.writeFile(wrapper,'#!/bin/sh\nexport LD_PRELOAD='+quote(library)+'\nexec '+quote(nativePublisher)+' "$@"\n',{mode:0o700});
   await assert.rejects(subject.publishRestore(f.share,'failed-copy',f.restored,permit,{publishPath:wrapper}),errorCode('insufficient_space',507));
   await assert.rejects(fs.stat(path.join(f.share,'failed-copy')),{code:'ENOENT'});
-  if(kind==='commit')assert.deepEqual(await fs.readdir(f.workspace),[]);
+  if(kind==='commit')await assertNoWorkspaces(f.share);
  });
 });
 
@@ -354,6 +367,90 @@ test('missing or failed publisher never falls back to a shared-directory copy', 
   assert.equal(await fs.readFile(path.join(restored, 'data'), 'utf8'), 'synthetic');
 });
 
+test('same_device_EXDEV publishes through a private target workspace with a recovery journal', { skip: !linux }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const { publishPath, trace } = await sameDeviceExdevPublisher(f.base);
+  assert.equal((await fs.stat(f.base)).dev, (await fs.stat(f.share)).dev);
+  const publication = { runId: 'same-device-exdev', executionUid: process.getuid(), shareId: 'synthetic-grant', workRoot: f.stage };
+
+  assert.deepEqual(await subject.publishRestore(f.share, 'new-copy', f.restored, permit, { publishPath, publication }), { files: 2, bytes: 31 });
+
+  assert.deepEqual(await hashes(path.join(f.share, 'new-copy')), await hashes(f.restored));
+  assert.deepEqual((await fs.readFile(trace, 'utf8')).trim().split('\n'), ['.pb-publish-same-device-exdev', '--session']);
+  await assertNoWorkspaces(f.share);
+  assert.equal((await fs.readdir(f.base)).some(name => name.startsWith('.pb-publish-')), false);
+  const journal = JSON.parse(await fs.readFile(path.join(f.stage, 'publication.json'), 'utf8'));
+  assert.equal(journal.runId, publication.runId);
+  assert.equal(journal.shareId, publication.shareId);
+  assert.equal(journal.executionUid, process.getuid());
+  assert.equal(journal.parent, '');
+  assert.equal(journal.root.ino, String((await fs.stat(f.share)).ino));
+  assert(journal.payload?.ino);
+});
+
+test('same_device_EXDEV keeps a competing destination unchanged', { skip: !linux }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const { publishPath, trace } = await sameDeviceExdevPublisher(f.base);
+  let inserted = false;
+  const authorize = async (_name, access) => {
+    if (access !== 'write' || inserted || !await fs.stat(trace).catch(() => null)) return;
+    inserted = true;
+    await fs.mkdir(path.join(f.share, 'new-copy'), { mode: 0o755 });
+    await fs.writeFile(path.join(f.share, 'new-copy', 'keep'), 'existing content');
+  };
+
+  await assert.rejects(subject.publishRestore(f.share, 'new-copy', f.restored, authorize, { publishPath }), errorCode('target_exists', 409));
+
+  assert.equal(inserted, true);
+  assert.deepEqual(await fs.readdir(path.join(f.share, 'new-copy')), ['keep']);
+  assert.equal(await fs.readFile(path.join(f.share, 'new-copy', 'keep'), 'utf8'), 'existing content');
+  await assertNoWorkspaces(f.share);
+});
+
+test('same_device_EXDEV rechecks authorization before creating a target workspace', { skip: !linux }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const { publishPath, trace } = await sameDeviceExdevPublisher(f.base);
+  const authorize = async (_name, access) => {
+    if (access === 'write' && await fs.stat(trace).catch(() => null)) throw new Error('revoked');
+  };
+
+  await assert.rejects(subject.publishRestore(f.share, 'new-copy', f.restored, authorize, { publishPath }), errorCode('authorization_required', 403));
+
+  await assert.rejects(fs.stat(path.join(f.share, 'new-copy')), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(path.join(f.share, '.proxmox-backup-restore')), { code: 'ENOENT' });
+  assert.equal((await fs.readdir(f.base)).some(name => name.startsWith('.pb-publish-')), false);
+  assert.equal((await fs.readFile(trace, 'utf8')).includes('--session'), false);
+});
+
+test('trimacl_new_workspace_enforces_private_mode_before_publication', { skip: !linux || !process.env.PB_TRIMACL_TEST_ROOT }, async t => {
+  const f = await fixture(t);
+  await twoFiles(f.restored);
+  const share = await fs.mkdtemp(path.join(process.env.PB_TRIMACL_TEST_ROOT, 'native-acl-regression-'));
+  t.after(() => fs.rm(share, { recursive: true, force: true }));
+  assert.equal((await fs.stat(share)).mode & 0o777, 0, 'this fixture requires actual fnOS inherited Windows ACLs');
+  assert.notEqual((await fs.stat(f.base)).dev, (await fs.stat(share)).dev);
+  const observed=[];
+  for(const target of ['new-copy','second-copy']) {
+    let inspected=false;
+    await subject.publishRestore(share,target,f.restored,async (_name,access)=>{
+      if(!inspected&&access==='read') {
+        const names=await randomWorkspaces(share);
+        if(names.length) {
+          assert.equal(names.length,1);const stat=await fs.stat(path.join(share,names[0]));
+          assert.equal(stat.uid,process.getuid());assert.equal(stat.mode&0o7777,0o700);
+          observed.push(names[0]);inspected=true;
+        }
+      }
+    });
+    assert.equal(inspected,true);await assertNoWorkspaces(share);
+    assert.deepEqual(await hashes(path.join(share,target)),await hashes(f.restored));
+  }
+  assert.notEqual(observed[0],observed[1]);
+});
+
 test('a different but unwritable filesystem fails closed before any publication', { skip: !linux }, async (t) => {
   const { restored, base } = await fixture(t);
   if ((await fs.stat('/proc')).dev === (await fs.stat(base)).dev) return t.skip('requires distinct proc filesystem');
@@ -385,30 +482,29 @@ test('cross-filesystem space failure cleans only the private payload and never p
  t.mock.method(fsDefault,'statfs',async(p,o)=>({...await original(p,o),bavail:0n}));
  await assert.rejects(subject.publishRestore(f.share,'failed-copy',f.restored,permit),errorCode('insufficient_space',507));
  await assert.rejects(fs.stat(path.join(f.share,'failed-copy')),{code:'ENOENT'});
- assert.deepEqual(await fs.readdir(f.workspace),[]);assert.equal(await fs.readFile(path.join(f.share,'keep'),'utf8'),'unchanged');
+ await assertNoWorkspaces(f.share);assert.equal(await fs.readFile(path.join(f.share,'keep'),'utf8'),'unchanged');
 });
 
 test('an empty restored tree still checks available target space before publication', {skip:!linux},async t=>{
  const f=await crossFixture(t),original=fsDefault.statfs;
  t.mock.method(fsDefault,'statfs',async(p,o)=>({...await original(p,o),bavail:0n}));
  await assert.rejects(subject.publishRestore(f.share,'empty-copy',f.restored,permit),errorCode('insufficient_space',507));
- await assert.rejects(fs.stat(path.join(f.share,'empty-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+ await assert.rejects(fs.stat(path.join(f.share,'empty-copy')),{code:'ENOENT'});await assertNoWorkspaces(f.share);
 });
 
 test('cross-filesystem restore publishes two files with SHA-256 and private modes under restrictive umask', {skip:!linux}, async t=>{
-  const f=await crossFixture(t);await twoFiles(f.restored);
+  const f=await crossFixture(t);await twoFiles(f.restored);let privateMode;
   const old=process.umask(0o177);
-  try{assert.deepEqual(await subject.publishRestore(f.share,'new-copy',f.restored,permit),{files:2,bytes:31});}finally{process.umask(old);}
+  try{assert.deepEqual(await subject.publishRestore(f.share,'new-copy',f.restored,async()=>{
+    const names=await randomWorkspaces(f.share);
+    if(names.length)privateMode=(await fs.stat(path.join(f.share,names[0]))).mode&0o777;
+  }),{files:2,bytes:31});}finally{process.umask(old);}
   assert.deepEqual(await hashes(path.join(f.share,'new-copy')),await hashes(f.restored));
-  assert.equal((await fs.stat(f.workspace)).mode&0o777,0o700);
-  assert.deepEqual(await fs.readdir(f.workspace),[]);
+  assert.equal(privateMode,0o700);await assertNoWorkspaces(f.share);
   for(const name of ['one.txt','nested/two.bin'])assert.equal((await fs.stat(path.join(f.share,'new-copy',name))).mode&0o777,0o600);
-  await fs.writeFile(path.join(f.workspace,'keep'),'older private content');
-  const before=await fs.stat(f.workspace);
   await subject.publishRestore(f.share,'second-copy',f.restored,permit);
-  assert.equal((await fs.stat(f.workspace)).ino,before.ino);
-  assert.equal(await fs.readFile(path.join(f.workspace,'keep'),'utf8'),'older private content');
-  assert.deepEqual(await fs.readdir(f.workspace),['keep']);
+  assert.deepEqual(await hashes(path.join(f.share,'second-copy')),await hashes(f.restored));
+  await assertNoWorkspaces(f.share);
 });
 
 test('cross-filesystem competing destination stays unchanged and only this operation payload is cleaned', {skip:!linux}, async t=>{
@@ -418,7 +514,7 @@ test('cross-filesystem competing destination stays unchanged and only this opera
   }),errorCode('target_exists',409));
   assert.equal(inserted,true);assert.equal(await fs.readFile(path.join(f.share,'new-copy/keep'),'utf8'),'existing');
   assert.equal((await fs.stat(path.join(f.share,'new-copy'))).mode&0o777,0o755);
-  assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await assertNoWorkspaces(f.share);
 });
 
 test('cross-filesystem publication rechecks revoked authorization and rejects an out-of-scope moved parent', {skip:!linux}, async t=>{
@@ -426,7 +522,7 @@ test('cross-filesystem publication rechecks revoked authorization and rejects an
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
     if(access==='write'&&++writes>1)throw new Error('revoked');
   }),errorCode('authorization_required',403));
-  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});await assertNoWorkspaces(f.share);
   await fs.mkdir(path.join(f.share,'parent'));let moved=false;
   await assert.rejects(subject.publishRestore(f.share,'parent/new-copy',f.restored,async(name,access)=>{
     if(access==='read'&&!moved&&name.endsWith('/one.txt')){moved=true;await fs.rename(path.join(f.share,'parent'),path.join(f.share,'moved'));}
@@ -439,20 +535,22 @@ test('cross-filesystem workspace name replacement never redirects copying, publi
   const f=await crossFixture(t);await twoFiles(f.restored);let swapped=false;
   await subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
     if(!swapped&&access==='read'&&name.endsWith('/one.txt')){
-      swapped=true;await fs.rename(f.workspace,path.join(f.share,'parked-workspace'));await fs.symlink(f.outside,f.workspace);
+      const names=await randomWorkspaces(f.share);assert.equal(names.length,1);f.activeWorkspace=path.join(f.share,names[0]);
+      swapped=true;await fs.rename(f.activeWorkspace,path.join(f.share,'parked-workspace'));await fs.symlink(f.outside,f.activeWorkspace);
     }
   });
   assert.equal(swapped,true);assert.deepEqual(await hashes(path.join(f.share,'new-copy')),await hashes(f.restored));
-  assert.deepEqual(await fs.readdir(f.outside),[]);assert.equal((await fs.lstat(f.workspace)).isSymbolicLink(),true);
+  assert.deepEqual(await fs.readdir(f.outside),[]);assert.equal((await fs.lstat(f.activeWorkspace)).isSymbolicLink(),true);
   assert.deepEqual(await fs.readdir(path.join(f.share,'parked-workspace')),[]);
-  await assert.rejects(subject.publishRestore(f.share,'second-copy',f.restored,permit),errorCode('unsafe_path',400));
+  await subject.publishRestore(f.share,'second-copy',f.restored,permit);
+  assert.equal((await fs.lstat(f.activeWorkspace)).isSymbolicLink(),true);
+  assert.deepEqual(await hashes(path.join(f.share,'second-copy')),await hashes(f.restored));
 });
 
-test('cross-filesystem unsafe workspace and restored contents fail without changing existing entries', {skip:!linux}, async t=>{
+test('cross-filesystem legacy workspace is untouched and unsafe restored contents are still rejected', {skip:!linux}, async t=>{
   const f=await crossFixture(t);await twoFiles(f.restored);await fs.mkdir(f.workspace,{mode:0o755});await fs.chmod(f.workspace,0o755);await fs.writeFile(path.join(f.workspace,'keep'),'existing');
-  await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
+  await subject.publishRestore(f.share,'legacy-ignored',f.restored,permit);
   assert.equal((await fs.stat(f.workspace)).mode&0o777,0o755);assert.equal(await fs.readFile(path.join(f.workspace,'keep'),'utf8'),'existing');
-  await fs.chmod(f.workspace,0o700);
   await fs.symlink(f.outside,path.join(f.restored,'link'));
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
   assert.deepEqual(await fs.readdir(f.workspace),['keep']);await fs.unlink(path.join(f.restored,'link'));
@@ -473,7 +571,7 @@ test('cross-filesystem interruption before commit leaves no final directory', {s
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,async(name,access)=>{
     if(access==='write'&&++writes===2)throw Object.assign(new Error('operation_interrupted'),{code:'operation_interrupted'});
   }),errorCode('operation_interrupted',409));
-  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});await assertNoWorkspaces(f.share);
 });
 
 test('lost publisher acknowledgement reports uncertainty and preserves the complete committed directory', {skip:!linux}, async t=>{
@@ -482,17 +580,18 @@ test('lost publisher acknowledgement reports uncertainty and preserves the compl
   await fs.writeFile(helper,`#!/usr/bin/python3
 import os,subprocess,sys
 os.umask(0o077)
-os.mkdir('.proxmox-backup-restore',0o700,dir_fd=5)
-fd=os.open('.proxmox-backup-restore',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=5)
+name='.proxmox-backup-restore-AbC123'
+os.mkdir(name,0o700,dir_fd=5)
+fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=5)
 os.dup2(fd,6)
-print('ready',flush=True)
+print('ready '+name,flush=True)
 if sys.stdin.read(1)=='P':
  result=subprocess.run([${JSON.stringify(nativePublisher)},sys.argv[2],sys.argv[3]],pass_fds=(4,5,6),preexec_fn=lambda:os.dup2(6,4))
  sys.exit(result.returncode)
 `,{mode:0o700});
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit,{publishPath:helper}),errorCode('publication_uncertain',409));
   assert.deepEqual(await hashes(path.join(f.share,'new-copy')),await hashes(f.restored));
-  assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await assertNoWorkspaces(f.share);
 });
 
 test('publisher exit acknowledgement cannot leave a restore waiting forever', {skip:!linux,timeout:12000}, async t=>{
@@ -501,11 +600,12 @@ test('publisher exit acknowledgement cannot leave a restore waiting forever', {s
   await fs.writeFile(helper,`#!/usr/bin/python3
 import os,signal,sys
 os.umask(0o077)
-os.mkdir('.proxmox-backup-restore',0o700,dir_fd=5)
-fd=os.open('.proxmox-backup-restore',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=5)
+name='.proxmox-backup-restore-AbC123'
+os.mkdir(name,0o700,dir_fd=5)
+fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=5)
 os.dup2(fd,6)
 with open(${JSON.stringify(pidFile)},'w') as f:f.write(str(os.getpid()))
-print('ready',flush=True)
+print('ready '+name,flush=True)
 if sys.stdin.read(1)=='P':
  print('result 0',flush=True)
  os.kill(os.getpid(),signal.SIGSTOP)
@@ -515,7 +615,7 @@ if sys.stdin.read(1)=='P':
   try{await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit,{publishPath:helper}),errorCode('publication_uncertain',409));}
   finally{clearTimeout(watchdog);}
   assert.ok(Date.now()-started<7500,'publisher exit must have a bounded wait');
-  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.workspace),[]);
+  await assert.rejects(fs.stat(path.join(f.share,'new-copy')),{code:'ENOENT'});await assertNoWorkspaces(f.share);
 });
 
 test('cross-filesystem hardlinks and special files cannot enter a published tree', {skip:!linux}, async t=>{
@@ -524,19 +624,19 @@ test('cross-filesystem hardlinks and special files cannot enter a published tree
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));await fs.unlink(bad);
   execFileSync('mkfifo',[bad]);
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('unsafe_path',400));
-  assert.equal(await fs.readFile(path.join(f.outside,'keep'),'utf8'),'outside');assert.deepEqual(await fs.readdir(f.workspace),[]);
+  assert.equal(await fs.readFile(path.join(f.outside,'keep'),'utf8'),'outside');await assertNoWorkspaces(f.share);
 });
 
 test('cross-filesystem publication accepts more than 4096 entries without a partial final directory', {skip:!linux}, async t=>{
   const f=await crossFixture(t);for(let i=0;i<4097;i++)await fs.writeFile(path.join(f.restored,'entry-'+i),'');
   assert.deepEqual(await subject.publishRestore(f.share,'new-copy',f.restored,permit),{files:4097,bytes:0});
-  assert.equal((await fs.readdir(path.join(f.share,'new-copy'))).length,4097);assert.deepEqual(await fs.readdir(f.workspace),[]);
+  assert.equal((await fs.readdir(path.join(f.share,'new-copy'))).length,4097);await assertNoWorkspaces(f.share);
   await assert.rejects(subject.publishRestore(f.share,'new-copy',f.restored,permit),errorCode('target_exists',409));
 });
 
 test('restore rejects reserved private workspace destinations before creating any shared entry', {skip:!linux}, async t=>{
   const f=await crossFixture(t);await twoFiles(f.restored);
-  for(const relative of ['.proxmox-backup-restore','parent/.proxmox-backup-restore/new','.proxmox-backup-restore/new']){
+  for(const relative of ['.proxmox-backup-restore','parent/.proxmox-backup-restore/new','.proxmox-backup-restore/new','.proxmox-backup-restore-AbC123','parent/.proxmox-backup-restore-AbC123/new']){
     await assert.rejects(subject.publishRestore(f.share,relative,f.restored,permit),errorCode('invalid_path',400));
     assert.deepEqual(await fs.readdir(f.share),[]);
   }

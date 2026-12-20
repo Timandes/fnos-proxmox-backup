@@ -17,7 +17,7 @@ test('schedule parsing requires explicit enablement and copies only valid daily 
 
 test('schedule parsing rejects malformed, partial, unknown and extra fields', () => {
   assert.equal(typeof subject.parseSchedule, 'function');
-  for (const value of [null, [], {}, true, { enabled: 1 }, { enabled: false, secret: 'synthetic' },
+  for (const value of [[], {}, true, { enabled: 1 }, { enabled: false, secret: 'synthetic' },
     { enabled: true }, { enabled: true, time: '09:00' }, { enabled: true, timeZone: 'UTC' },
     ...['9:00', '24:00', '23:60', '00:0', '00:00:00', ' 09:00', '09:00\n', 900, null].map(time =>
       ({ enabled: true, time, timeZone: 'UTC' })),
@@ -120,4 +120,39 @@ test('cached next-occurrence calculations remain practical for many daily tasks'
     assert.ok(result > '2026-11-01T06:00:00.000Z');
   }
   assert.ok(performance.now() - start < 3000, '1,000 local task calculations should take under 3 seconds');
+});
+
+test('simple_modes_compile_to_framework_patterns', () => {
+  assert.equal(typeof subject.compileSchedule, 'function');
+  for (const [simple, expression] of [
+    [{ frequency: 'daily', time: '02:00' }, '0 0 2 * * *'],
+    [{ frequency: 'weekly', time: '02:00', weekDays: [1, 7] }, '0 0 2 * * 1,0'],
+    [{ frequency: 'monthly', time: '02:00', monthDay: 'last' }, '0 0 2 L * *'],
+  ]) assert.deepEqual(subject.compileSchedule({ enabled: true, mode: 'simple', timeZone: 'UTC', simple }), { expression, timeZone: 'UTC' });
+});
+
+test('raw_cron_has_no_minute_only_gate', () => {
+  assert.equal(typeof subject.compileSchedule, 'function');
+  for (const expression of ['*/10 * * * *', '0 */10 * * * *', '*/2 * * * * *']) {
+    assert.equal(subject.compileSchedule(subject.parseSchedule({ enabled: true, mode: 'cron', timeZone: 'UTC', expression })).expression, expression);
+  }
+});
+
+test('null means no schedule and simple weekdays use ISO numbering', () => {
+  assert.equal(subject.parseSchedule(null), null);
+  assert.throws(() => subject.parseSchedule({ enabled:true, mode:'simple', timeZone:'UTC', simple:{ frequency:'weekly', time:'02:00', weekDays:[0] } }), invalid);
+});
+
+
+test('new schedule validation preserves disabled configurations and rejects malformed fields', () => {
+  const disabled = { enabled: false, mode: 'cron', timeZone: 'UTC', expression: '*/2 * * * * *' };
+  assert.deepEqual(subject.parseSchedule(disabled), disabled);
+  for (const value of [
+    { enabled: true, mode: 'cron', timeZone: 'UTC', expression: 'bad' },
+    { enabled: true, mode: 'cron', timeZone: 'Mars/Olympus', expression: '* * * * *' },
+    { enabled: true, mode: 'simple', timeZone: 'UTC', simple: { frequency: 'weekly', time: '02:00', weekDays: [] } },
+    { enabled: true, mode: 'simple', timeZone: 'UTC', simple: { frequency: 'weekly', time: '02:00', weekDays: [1, 1] } },
+    { enabled: true, mode: 'simple', timeZone: 'UTC', simple: { frequency: 'monthly', time: '02:00', monthDay: 32 } },
+    { enabled: true, mode: 'simple', timeZone: 'UTC', simple: { frequency: 'daily', time: '02:00', monthDay: 1 } },
+  ]) assert.throws(() => subject.parseSchedule(value), invalid);
 });

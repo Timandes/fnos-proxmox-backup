@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -23,26 +24,54 @@ static int rename_new(int source_fd, const char *source, const char *target) {
     return 1;
 }
 
+static void remove_empty_workspace(const char *name, int fd) {
+    struct stat opened, entry;
+    if (fstat(fd, &opened) == 0 && opened.st_uid == geteuid() &&
+        fstatat(5, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISDIR(entry.st_mode) && entry.st_dev == opened.st_dev && entry.st_ino == opened.st_ino) {
+        /* Never recursively remove entries through the shared parent. */
+        (void)unlinkat(5, name, AT_REMOVEDIR);
+    }
+}
+
 static int session(const char *payload, const char *target, const struct stat *target_parent) {
-    /* A persistent private workspace avoids any unlink/check race in the
-     * shared parent. Never chmod or recursively remove a shared entry. */
-    const char *name = ".proxmox-backup-restore";
+    /* mkdtemp allocates a new name for each operation; never adopt an existing
+     * fixed workspace. FD6 pins the opened directory for the whole session. */
+    char workspace_path[] = "/proc/self/fd/5/.proxmox-backup-restore-XXXXXX";
     umask(0077);
-    if (mkdirat(5, name, 0700) != 0 && errno != EEXIST) return errno == ENOSPC || errno == EDQUOT ? 28 : 1;
+    if (mkdtemp(workspace_path) == NULL) return errno == ENOSPC || errno == EDQUOT ? 28 : 1;
+    const char *name = strrchr(workspace_path, '/') + 1;
     int fd = openat(5, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat workspace;
     if (fd < 0) return 20;
     if (fstat(fd, &workspace) != 0 || workspace.st_uid != geteuid() ||
-        (workspace.st_mode & 07777) != 0700 || workspace.st_dev != target_parent->st_dev) {
-        close(fd); return 20;
+        workspace.st_dev != target_parent->st_dev) {
+        remove_empty_workspace(name, fd); close(fd); return 20;
+    }
+    /* fnOS inherited Windows ACLs can mask mkdtemp's requested mode. Validate
+     * the opened owner and current entry before setting private permissions.
+     * Random allocation is not an atomic mkdir-and-open provenance guarantee. */
+    struct stat entry;
+    if (fstatat(5, name, &entry, AT_SYMLINK_NOFOLLOW) != 0 ||
+        entry.st_dev != workspace.st_dev || entry.st_ino != workspace.st_ino ||
+        fchmod(fd, 0700) != 0 || fstat(fd, &workspace) != 0) {
+        remove_empty_workspace(name, fd); close(fd); return 20;
+    }
+    if (workspace.st_uid != geteuid() || workspace.st_dev != target_parent->st_dev ||
+        (workspace.st_mode & 07777) != 0700) {
+        remove_empty_workspace(name, fd); close(fd); return 20;
     }
     if (fd != 6) {
         if (dup2(fd, 6) != 6) { close(fd); return 1; }
         close(fd);
     }
-    if (write(1, "ready\n", 6) != 6) return 1;
+    if (dprintf(1, "ready %s\n", name) != (int)strlen(name) + 7) {
+        remove_empty_workspace(name, 6); return 1;
+    }
     char confirmation;
-    if (read(0, &confirmation, 1) != 1 || confirmation != 'P') return 1;
+    if (read(0, &confirmation, 1) != 1 || confirmation != 'P') {
+        remove_empty_workspace(name, 6); return 1;
+    }
     struct stat contents;
     int result = 1;
     if (fstatat(6, payload, &contents, AT_SYMLINK_NOFOLLOW) == 0 &&
@@ -50,6 +79,7 @@ static int session(const char *payload, const char *target, const struct stat *t
         (contents.st_mode & 07777) == 0700) result = rename_new(6, payload, target);
     char response[32];
     int length = snprintf(response, sizeof(response), "result %d\n", result);
+    remove_empty_workspace(name, 6);
     if (length <= 0 || write(1, response, (size_t)length) != length) return 1;
     return result;
 }

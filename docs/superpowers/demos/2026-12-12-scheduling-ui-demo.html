@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proxmox Backup · 调度设计预览</title>
+<style>html{color-scheme:light dark}body{margin:0;padding:16px;background:light-dark(#edf2f8,#101721)}#pb-scheduling-preview{max-width:1200px;margin:0 auto}</style>
+</head>
+<body>
+<div id="pb-scheduling-preview">
+  <div class="preview-bar"><span>交互演示 · 示例数据</span><div><button type="button" data-sim="tick">模拟所选任务到点</button><button type="button" data-sim="finish">模拟结束所选执行</button></div></div>
+  <div class="pb-demo" aria-label="Proxmox Backup 调度界面预览"></div>
+</div>
+<style>
+#pb-scheduling-preview{color-scheme:light dark;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;--pb-bg:light-dark(#f7f9fc,#161d29);--pb-panel:light-dark(#ffffff,#1d2736);--pb-side:light-dark(#f1f5fa,#1a2330);--pb-fg:light-dark(#18283f,#e1e9f5);--pb-muted:light-dark(#5b6c84,#a2b2c8);--pb-line:light-dark(#dce4ee,#364458);--pb-blue:light-dark(#194ecb,#8bb2ff);--pb-blue-bg:light-dark(#eaf1ff,#263d60);--pb-primary:light-dark(#194ecb,#a5c3ff);--pb-primary-fg:light-dark(#ffffff,#112441);--pb-ok:light-dark(#166947,#8ad6b1);--pb-ok-bg:light-dark(#e7f5ed,#19392e);--pb-warn:light-dark(#925617,#eec180);--pb-warn-bg:light-dark(#fff2df,#3b3021);--pb-bad:light-dark(#a22f3c,#ffabb4);--pb-bad-bg:light-dark(#fcecef,#412833);color:var(--pb-fg);overflow-wrap:anywhere}
+#pb-scheduling-preview *{box-sizing:border-box}#pb-scheduling-preview [hidden]{display:none!important}
+#pb-scheduling-preview button,#pb-scheduling-preview input,#pb-scheduling-preview select{font:inherit}
+#pb-scheduling-preview button{border:1px solid var(--pb-line);background:var(--pb-panel);color:var(--pb-fg);border-radius:7px;padding:7px 11px;cursor:var(--cursor-interaction,pointer)}
+#pb-scheduling-preview button:hover{background:var(--pb-blue-bg)}#pb-scheduling-preview button:disabled{opacity:.5;cursor:not-allowed}#pb-scheduling-preview button:focus-visible,#pb-scheduling-preview input:focus-visible,#pb-scheduling-preview select:focus-visible{outline:2px solid var(--pb-blue);outline-offset:3px}
+#pb-scheduling-preview .pb-primary{background:var(--pb-primary);color:var(--pb-primary-fg);border-color:var(--pb-primary)}#pb-scheduling-preview .pb-link{padding:0;background:transparent;border:0;color:var(--pb-blue);text-align:left}
+#pb-scheduling-preview .preview-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;color:var(--pb-muted);padding-right:95px}#pb-scheduling-preview .preview-bar>div{display:flex;gap:6px;flex-wrap:wrap}#pb-scheduling-preview .preview-bar button{font-size:12px;padding:5px 9px}
+#pb-scheduling-preview .pb-demo{background:var(--pb-bg);border:1px solid var(--pb-line);border-radius:14px;overflow:hidden;min-width:0}
+#pb-scheduling-preview .pb-header{display:flex;align-items:center;gap:12px;padding:18px 21px;background:var(--pb-panel);border-bottom:1px solid var(--pb-line)}#pb-scheduling-preview .pb-logo{display:grid;place-items:center;background:var(--pb-primary);color:var(--pb-primary-fg);width:33px;height:35px;border-radius:8px;font-size:22px;font-weight:600;flex-shrink:0}#pb-scheduling-preview .pb-header strong{font-size:19px}#pb-scheduling-preview .pb-header span:last-child{font-size:12px;color:var(--pb-muted)}
+#pb-scheduling-preview .pb-layout{display:grid;grid-template-columns:154px minmax(0,1fr);min-height:680px}#pb-scheduling-preview .pb-nav{padding:18px 10px;background:var(--pb-side);border-right:1px solid var(--pb-line);display:flex;flex-direction:column;gap:7px}#pb-scheduling-preview .pb-nav button{background:transparent;border-color:transparent;text-align:left;padding:10px 12px}#pb-scheduling-preview .pb-nav button[aria-current=page]{background:var(--pb-blue-bg);color:var(--pb-blue);font-weight:600}#pb-scheduling-preview .pb-nav-note{font-size:12px;color:var(--pb-muted);border-top:1px solid var(--pb-line);padding:15px 10px;margin-top:22px}
+#pb-scheduling-preview .pb-main{padding:24px;min-width:0}#pb-scheduling-preview h1{font-size:25px;letter-spacing:-.4px;margin:0 0 5px;line-height:1.4}#pb-scheduling-preview h2{font-size:17px;margin:0;line-height:1.5}#pb-scheduling-preview h3{font-size:14px;margin:0 0 9px}#pb-scheduling-preview p{margin:5px 0 13px}#pb-scheduling-preview .pb-sub{font-size:12px;color:var(--pb-muted)}#pb-scheduling-preview .pb-toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:21px 0 13px}#pb-scheduling-preview .pb-toolbar .pb-sub{margin-left:auto}
+#pb-scheduling-preview .pb-box{border:1px solid var(--pb-line);border-radius:10px;background:var(--pb-panel);margin-top:16px;overflow:hidden}#pb-scheduling-preview .pb-pad{padding:18px}#pb-scheduling-preview .pb-table-wrap{overflow-x:auto}#pb-scheduling-preview table{width:100%;border-collapse:collapse;text-align:left;min-width:480px;font-size:12px}#pb-scheduling-preview th{background:var(--pb-side);color:var(--pb-muted);font-weight:500;padding:11px 13px}#pb-scheduling-preview td{padding:12px 13px;border-top:1px solid var(--pb-line);vertical-align:middle}#pb-scheduling-preview tr.pb-selected td{background:var(--pb-blue-bg)}#pb-scheduling-preview td small{display:block;font-size:11px;color:var(--pb-muted);margin-top:3px}#pb-scheduling-preview .pb-name{font-weight:600;font-size:13px}
+#pb-scheduling-preview .pb-badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;white-space:nowrap;color:var(--pb-muted);background:var(--pb-side)}#pb-scheduling-preview .pb-badge.pb-running{color:var(--pb-blue);background:var(--pb-blue-bg)}#pb-scheduling-preview .pb-badge.pb-ok{color:var(--pb-ok);background:var(--pb-ok-bg)}#pb-scheduling-preview .pb-badge.pb-wait{color:var(--pb-warn);background:var(--pb-warn-bg)}#pb-scheduling-preview .pb-badge.pb-error{color:var(--pb-bad);background:var(--pb-bad-bg)}
+#pb-scheduling-preview .pb-detail-head{padding:17px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}#pb-scheduling-preview .pb-actions{display:flex;gap:8px;flex-wrap:wrap}#pb-scheduling-preview .pb-tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--pb-line);gap:18px;padding:0 18px}#pb-scheduling-preview .pb-tabs button{border:0;border-radius:0;padding:9px 0;background:transparent;color:var(--pb-muted);border-bottom:2px solid transparent}#pb-scheduling-preview .pb-tabs button[aria-selected=true]{border-bottom-color:var(--pb-blue);color:var(--pb-blue)}
+#pb-scheduling-preview .pb-kv{display:grid;grid-template-columns:100px minmax(0,1fr);gap:11px 15px;margin:0}#pb-scheduling-preview .pb-kv dt{color:var(--pb-muted);font-size:12px}#pb-scheduling-preview .pb-kv dd{margin:0}#pb-scheduling-preview .pb-rule{border:0;border-top:1px solid var(--pb-line);margin:19px 0}#pb-scheduling-preview .pb-note{padding:11px 13px;background:var(--pb-side);border-radius:7px;font-size:12px;color:var(--pb-muted);margin:12px 0}#pb-scheduling-preview .pb-notice{padding:10px 12px;background:var(--pb-blue-bg);color:var(--pb-blue);border-radius:7px;font-size:12px;margin-top:15px}#pb-scheduling-preview .pb-error-text{color:var(--pb-bad);font-size:12px}
+#pb-scheduling-preview .pb-fields{display:grid;grid-template-columns:1fr 1fr;gap:17px 16px}#pb-scheduling-preview label.pb-field{display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--pb-muted);min-width:0}#pb-scheduling-preview input:not([type=checkbox]):not([type=radio]),#pb-scheduling-preview select{width:100%;min-width:0;border:1px solid var(--pb-line);border-radius:7px;background:var(--pb-panel);color:var(--pb-fg);padding:9px 10px}#pb-scheduling-preview .pb-wide{grid-column:1/-1}#pb-scheduling-preview .pb-check{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--pb-fg)}#pb-scheduling-preview input[type=checkbox]{accent-color:var(--pb-primary);width:16px;height:16px}#pb-scheduling-preview .pb-mode{display:inline-flex;gap:4px;flex-wrap:wrap;margin:15px 0}#pb-scheduling-preview .pb-mode button[aria-pressed=true]{background:var(--pb-blue-bg);border-color:var(--pb-blue);color:var(--pb-blue)}#pb-scheduling-preview .pb-week{display:flex;flex-wrap:wrap;gap:12px}#pb-scheduling-preview .pb-footer-actions{display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--pb-line);padding-top:16px;margin-top:20px}#pb-scheduling-preview .pb-footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 20px;border-top:1px solid var(--pb-line);font-size:11px;color:var(--pb-muted);background:var(--pb-panel)}#pb-scheduling-preview .pb-run-detail{margin-top:15px;padding:14px;border-radius:8px;background:var(--pb-side)}#pb-scheduling-preview .pb-mono{font:12px/1.6 ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere}
+@media(max-width:760px){#pb-scheduling-preview .pb-layout{grid-template-columns:128px minmax(0,1fr)}#pb-scheduling-preview .pb-main{padding:18px}#pb-scheduling-preview .pb-header span:last-child{display:none}#pb-scheduling-preview .preview-bar{padding-right:0}}
+@media(max-width:600px){#pb-scheduling-preview .pb-layout{display:block;min-height:0}#pb-scheduling-preview .pb-nav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--pb-line);padding:9px;gap:4px}#pb-scheduling-preview .pb-nav button{padding:7px 9px;font-size:12px}#pb-scheduling-preview .pb-nav-note{display:none}#pb-scheduling-preview .pb-main{padding:15px}#pb-scheduling-preview .pb-fields{grid-template-columns:1fr}#pb-scheduling-preview .pb-kv{grid-template-columns:85px minmax(0,1fr);gap:10px}#pb-scheduling-preview .pb-header{padding:14px}#pb-scheduling-preview h1{font-size:23px}#pb-scheduling-preview .pb-tabs{gap:16px}#pb-scheduling-preview .pb-pad{padding:14px}}
+@media(pointer:coarse){#pb-scheduling-preview button{min-height:44px}#pb-scheduling-preview .pb-check{min-height:44px}#pb-scheduling-preview input,#pb-scheduling-preview select{font-size:16px}}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('pb-scheduling-preview');
+  const app = root.querySelector('.pb-demo');
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const zones = [...new Set([Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai','Asia/Shanghai','Asia/Tokyo','Europe/Berlin','America/New_York','UTC'])];
+  const baseTime = Date.parse('2026-12-12T02:05:00+08:00');
+  const fixtures = {
+    page:'tasks',selected:'task-photos',tab:'overview',limit:2,filter:'all',runDetail:null,
+    tasks:[
+      {id:'task-photos',name:'家庭照片',type:'backup',target:'PBS 主存储',share:'照片',path:'Family',uid:1001,timeout:1800,policy:'skip',schedule:{enabled:true,mode:'simple',frequency:'daily',time:'02:00',days:[1,2,3,4,5,6,7],monthDay:'last',zone:'Asia/Shanghai',expression:'0 2 * * *'}},
+      {id:'task-docs',name:'工作文档',type:'backup',target:'PBS 主存储',share:'文档',path:'Work',uid:1001,timeout:1800,policy:'skip',schedule:{enabled:true,mode:'simple',frequency:'weekly',time:'02:00',days:[6],monthDay:'last',zone:'Asia/Shanghai',expression:'0 2 * * 6'}},
+      {id:'task-projects',name:'项目归档',type:'backup',target:'PBS 主存储',share:'项目',path:'Archive',uid:1002,timeout:1800,policy:'skip',schedule:{enabled:true,mode:'cron',frequency:'monthly',time:'02:00',days:[1],monthDay:'last',zone:'Asia/Shanghai',expression:'*/5 * * * *'}},
+      {id:'task-restore',name:'恢复家庭照片 · 12月11日',type:'restore',target:'PBS 主存储',share:'恢复区',path:'Family-20261211',uid:1001,timeout:1800,policy:'skip',schedule:null,snapshot:'host/gui-photos/2026-12-11T18:00:00Z'}
+    ],
+    runs:[
+      {id:'run-photos-1',taskId:'task-photos',kind:'backup',trigger:'schedule',state:'running',time:baseTime-300000,deadline:baseTime+1500000,uid:1001,detail:'读取照片 / Family，正在上传 data.pxar'},
+      {id:'run-docs-1',taskId:'task-docs',kind:'backup',trigger:'schedule',state:'running',time:baseTime-300000,deadline:baseTime+1500000,uid:1001,detail:'读取文档 / Work，正在上传 data.pxar'},
+      {id:'run-projects-1',taskId:'task-projects',kind:'backup',trigger:'schedule',state:'queued',time:baseTime,deadline:baseTime+300000,uid:1002,detail:'定时执行名额已满，按接收顺序等待；等待计入超时'},
+      {id:'run-restore-1',taskId:'task-restore',kind:'restore',trigger:'manual',state:'succeeded',time:baseTime-86400000,deadline:baseTime-84600000,uid:1001,detail:'已恢复到恢复区 / Family-20261211'},
+      {id:'legacy-restore',taskId:'task-photos',kind:'restore',trigger:'manual',state:'succeeded',time:baseTime-172800000,deadline:null,uid:null,legacy:true,detail:'升级前恢复记录，保留原备份 Task 关联；不反推恢复任务'}
+    ]
+  };
+  let state = structuredClone(fixtures), notice = '', draft = null, createKind = null, counter = 0;
+  const isSaved = saved => saved && saved.version === 1 && Array.isArray(saved.tasks) && saved.tasks.length && saved.tasks.length < 35 && saved.tasks.every(t => ['backup','restore'].includes(t.type)) && Array.isArray(saved.runs) && saved.runs.length < 65 && Number.isInteger(saved.limit) && saved.limit >= 1 && saved.limit <= 8;
+  const restore = saved => { if(isSaved(saved)){state = {...structuredClone(fixtures),...saved}; if(!state.tasks.some(t=>t.id===state.selected)) state.selected=state.tasks[0].id; draft=null; createKind=null;} };
+  restore(window.openai?.widgetState?.privateContent);
+  const selected = () => state.tasks.find(t => t.id === state.selected) || state.tasks[0];
+  const openStates = ['queued','running','stopping'];
+  const active = id => state.runs.filter(r => r.taskId === id && openStates.includes(r.state));
+  const occupied = () => state.runs.filter(r => r.trigger === 'schedule' && ['running','stopping'].includes(r.state)).length;
+  const waiting = () => state.runs.filter(r => r.trigger === 'schedule' && r.state === 'queued').length;
+  const fmtTime = (n,zone='Asia/Shanghai') => n ? new Intl.DateTimeFormat('zh-CN',{timeZone:zone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(n)) : '—';
+  const scheduleText = t => {
+    const s=t.schedule; if(!s?.enabled) return '仅手动执行';
+    if(s.mode==='cron') return s.expression;
+    if(s.frequency==='daily') return '每天 '+s.time;
+    if(s.frequency==='weekly') return '每周 '+s.days.map(n=>'一二三四五六日'[n-1]).join('、')+' '+s.time;
+    return '每月'+(s.monthDay==='last'?'月底':s.monthDay+'日')+' '+s.time;
+  };
+  const labels={queued:'等待执行',running:'运行中',stopping:'停止中',succeeded:'成功',failed:'失败',skipped:'已跳过',cancelled:'已取消',timed_out:'执行超时',expired:'等待过期',interrupted:'已中断'};
+  const badge = r => r ? '<span class="pb-badge '+(['running','stopping'].includes(r.state)?'pb-running':r.state==='succeeded'?'pb-ok':r.state==='queued'?'pb-wait':['failed','timed_out','expired'].includes(r.state)?'pb-error':'')+'">'+labels[r.state]+'</span>' : '<span class="pb-badge">尚未执行</span>';
+  const latest = id => active(id)[0] || state.runs.find(r=>r.taskId===id);
+  const saveState = () => { const snapshot={...state,version:1}; if(window.openai?.setWidgetState && JSON.stringify(snapshot).length<15000) window.openai.setWidgetState({modelContent:{selectedTask:selected().name,taskType:selected().type,schedule:selected().schedule,timeoutSeconds:selected().timeout,overlapPolicy:selected().policy,scheduledConcurrency:state.limit},privateContent:snapshot}).catch(()=>{}); };
+  const option = (value,label,current) => '<option value="'+esc(value)+'" '+(String(value)===String(current)?'selected':'')+'>'+esc(label)+'</option>';
+  function shell(content){
+    const titles={tasks:'任务',targets:'备份目标',snapshots:'快照与恢复',settings:'应用设置'};
+    app.innerHTML='<header class="pb-header"><b class="pb-logo">P</b><strong>Proxmox Backup</strong><span>/ 飞牛桌面应用</span></header><div class="pb-layout"><nav class="pb-nav" aria-label="主导航">'+Object.entries(titles).map(([id,title])=>'<button type="button" data-page="'+id+'" '+(state.page===id?'aria-current="page"':'')+'>'+title+'</button>').join('')+'<div class="pb-nav-note">所选任务的备份目标<br><strong>'+esc(selected().target)+'</strong><br>nas-backups / 根命名空间</div></nav><main class="pb-main"><h1>'+titles[state.page]+'</h1><p class="pb-sub">'+({tasks:'统一管理备份与恢复定义，每次执行形成独立记录。',targets:'连接与凭据统一保存在目标中，任务仅引用目标。',snapshots:'从备份快照创建恢复任务，恢复到已授权共享的新目录。',settings:'定时执行的并发额度，独立于手动执行。'}[state.page])+'</p>'+content+(notice?'<p class="pb-notice" role="status">'+esc(notice)+'</p>':'')+'</main></div><footer class="pb-footer"><span>示例状态 · 不连接 NAS 或 PBS</span><span>Task 定义 → Run 执行记录</span></footer>';
+    root.querySelector('[data-sim=tick]').disabled=state.page!=='tasks'||selected().type!=='backup'||!selected().schedule?.enabled||!!draft||!!createKind;
+    root.querySelector('[data-sim=finish]').disabled=state.page!=='tasks'||!active(selected().id).some(r=>r.state==='running')||!!draft||!!createKind;
+  }
+  function taskPage(){
+    if(createKind) return createForm();
+    const rows=state.tasks.filter(t=>state.filter==='all'||t.type===state.filter);
+    const table='<section class="pb-box pb-table-wrap"><table aria-label="任务列表"><thead><tr><th>任务 / 类型</th><th>备份目标</th><th>计划</th><th>当前 / 最近执行</th></tr></thead><tbody>'+rows.map(t=>'<tr class="'+(t.id===state.selected?'pb-selected':'')+'"><td><button class="pb-link pb-name" data-task="'+t.id+'">'+esc(t.name)+'</button><small>'+(t.type==='backup'?'备份':'恢复')+' · '+esc(t.share)+' / '+esc(t.path)+'</small></td><td>'+esc(t.target)+'<small>nas-backups</small></td><td>'+esc(scheduleText(t))+(t.schedule?.enabled?'<small>'+esc(t.schedule.zone)+'</small>':'')+'</td><td>'+badge(latest(t.id))+'</td></tr>').join('')+'</tbody></table></section>';
+    return '<div class="pb-toolbar"><button class="pb-primary" data-create="backup">＋ 新建备份任务</button><label class="pb-sub">类型 <select data-filter aria-label="筛选任务类型">'+option('all','全部',state.filter)+option('backup','备份',state.filter)+option('restore','恢复',state.filter)+'</select></label><span class="pb-sub">定时运行 '+occupied()+' / '+state.limit+' · 等待 '+waiting()+'</span></div>'+table+detailPanel();
+  }
+  function detailPanel(){
+    const t=selected();
+    const tabs=[['overview','任务概览'],...(t.type==='backup'?[['schedule','定时设置']]:[]),['execution','执行设置'],['runs','执行记录']];
+    if(!tabs.some(([id])=>id===state.tab)) state.tab='overview';
+    return '<section class="pb-box"><div class="pb-detail-head"><div><h2>'+esc(t.name)+'</h2><span class="pb-sub">'+(t.type==='backup'?'备份':'恢复')+' Task · '+esc(t.id)+'</span></div><button class="pb-primary" data-run="manual">'+(t.type==='backup'?'立即备份':'再次执行恢复')+'</button></div><div class="pb-tabs" role="tablist" aria-label="任务详情">'+tabs.map(([id,label])=>'<button role="tab" id="pb-tab-'+id+'" aria-controls="pb-detail-content" aria-selected="'+(state.tab===id)+'" data-tab="'+id+'">'+label+'</button>').join('')+'</div><div id="pb-detail-content" role="tabpanel" aria-labelledby="pb-tab-'+state.tab+'" class="pb-pad">'+(state.tab==='overview'?overview(t):state.tab==='schedule'?scheduleForm(t):state.tab==='execution'?executionForm(t):runList(t))+'</div></section>';
+  }
+  function overview(t){
+    return '<dl class="pb-kv"><dt>操作类型</dt><dd>'+(t.type==='backup'?'备份已授权共享目录':'恢复快照到新目录')+'</dd><dt>'+(t.type==='backup'?'来源目录':'恢复目的地')+'</dt><dd>'+esc(t.share)+' / '+esc(t.path)+'</dd><dt>备份目标</dt><dd>'+esc(t.target)+' · nas-backups</dd>'+(t.snapshot?'<dt>来源快照</dt><dd class="pb-mono">'+esc(t.snapshot)+'</dd>':'')+'<dt>固定执行身份</dt><dd>fnOS UID '+t.uid+' <span class="pb-sub">手动、定时共用</span></dd><dt>执行计划</dt><dd>'+esc(scheduleText(t))+'</dd><dt>超时上限</dt><dd>'+t.timeout+' 秒 <span class="pb-sub">（'+(t.timeout/60)+' 分钟）</span></dd><dt>同任务冲突</dt><dd>'+(t.policy==='skip'?'跳过本次，保留前一个执行':'立即停止前一个执行，再启动本次')+'</dd></dl><hr class="pb-rule"><div class="pb-actions"><button data-tab="runs">查看执行记录</button>'+(t.type==='backup'?'<button data-tab="schedule">配置定时</button><button data-page="snapshots">查看快照</button>':'')+'</div>';
+  }
+  function scheduleForm(t){
+    if(!draft) draft=structuredClone(t.schedule||{enabled:false,mode:'simple',frequency:'daily',time:'02:00',days:[1],monthDay:'last',zone:zones[0],expression:''});
+    const d=draft;
+    return '<form id="pb-schedule-form"><label class="pb-check"><input type="checkbox" name="enabled" '+(d.enabled?'checked':'')+'> 启用定时执行</label><div class="pb-mode" aria-label="定时配置方式"><button type="button" data-mode="simple" aria-pressed="'+(d.mode==='simple')+'">简单配置</button><button type="button" data-mode="cron" aria-pressed="'+(d.mode==='cron')+'">高级 Cron</button></div><div class="pb-fields">'+(d.mode==='simple'?'<label class="pb-field">执行周期<select name="frequency">'+option('daily','每日',d.frequency)+option('weekly','每周',d.frequency)+option('monthly','每月',d.frequency)+'</select></label><label class="pb-field">执行时间<input type="time" name="time" value="'+esc(d.time)+'" required></label>'+(d.frequency==='weekly'?'<div class="pb-wide"><p class="pb-sub">执行日期</p><div class="pb-week">'+[1,2,3,4,5,6,7].map(n=>'<label class="pb-check"><input type="checkbox" name="weekDay" value="'+n+'" '+(d.days.includes(n)?'checked':'')+'>周'+'一二三四五六日'[n-1]+'</label>').join('')+'</div></div>':'')+(d.frequency==='monthly'?'<label class="pb-field pb-wide">每月日期<select name="monthDay">'+Array.from({length:31},(_,i)=>option(i+1,(i+1)+'日',d.monthDay)).join('')+option('last','月底',d.monthDay)+'</select><span>该月没有所选日期时跳过；“月底”按当月最后一天执行。</span></label>':''):'<label class="pb-field pb-wide">Cron 表达式<input class="pb-mono" name="expression" value="'+esc(d.expression)+'" placeholder="例如：*/10 * * * *" required><span>原样提交给 node-cron；语法校验在后端完成，此演示不运行调度器。</span></label>')+'<label class="pb-field pb-wide">执行时区<select name="zone">'+[...new Set([d.zone,...zones])].map(z=>option(z,z,d.zone)).join('')+'</select><span>新任务默认浏览器当前时区，可自行指定。</span></label></div><div class="pb-note">夏令时：不存在的时刻跳过，重复时刻执行一次。关闭计划会取消未开始的定时执行，已开始的执行继续。</div><p id="pb-form-error" role="alert" class="pb-error-text"></p><div class="pb-footer-actions"><button type="button" data-cancel-draft>取消</button><button class="pb-primary" type="button" data-submit="local">保存定时设置</button></div></form>';
+  }
+  function executionForm(t){
+    return '<form id="pb-execution-form"><div class="pb-fields"><label class="pb-field pb-wide">超时上限（秒）<input name="timeout" type="number" min="0.001" step="any" value="'+t.timeout+'" required><span>默认 1800 秒（30 分钟）。有启用计划时，有效预算不超过相邻调度间隔；排队、停止旧执行也消耗本次预算。</span></label><label class="pb-field pb-wide">前一个执行尚未结束时<select name="policy">'+option('skip','跳过本次（skip）',t.policy)+option('replace','立即停止前一个，再启动本次（replace）',t.policy)+'</select><span>按 Task 保存，手动与定时共用；替换必须确认旧进程退出，新的定时执行仍可能等待名额。</span></label><label class="pb-field pb-wide">固定执行身份<input value="fnOS UID '+t.uid+'" readonly><span>默认任务创建者；手动发起者另记入审计，不改变任务身份。</span></label></div><div class="pb-footer-actions"><button type="button" data-submit="local" class="pb-primary">保存执行设置</button></div></form>';
+  }
+  function runList(t){
+    const runs=state.runs.filter(r=>r.taskId===t.id);
+    const chosen=runs.find(r=>r.id===state.runDetail);
+    return '<div class="pb-table-wrap"><table aria-label="执行记录"><thead><tr><th>接收 / 计划时间</th><th>操作与来源</th><th>状态</th><th></th></tr></thead><tbody>'+runs.map(r=>'<tr><td>'+fmtTime(r.time,t.schedule?.zone)+'<small>'+esc(r.id)+'</small></td><td>'+(r.kind==='backup'?'备份':'恢复')+' · '+(r.trigger==='schedule'?'定时':'手动')+(r.legacy?'<small>旧版本历史兼容</small>':'')+'</td><td>'+badge(r)+'</td><td><button class="pb-link" data-run-detail="'+esc(r.id)+'">详情</button></td></tr>').join('')+'</tbody></table></div>'+(!runs.length?'<p class="pb-sub">尚无执行记录，保存任务不会执行备份。</p>':'')+(chosen?'<div class="pb-run-detail"><h3>执行详情</h3><dl class="pb-kv"><dt>Run ID</dt><dd class="pb-mono">'+esc(chosen.id)+'</dd><dt>所属 Task</dt><dd>'+esc(t.id)+'</dd><dt>实际操作</dt><dd>'+(chosen.kind==='backup'?'备份':'恢复')+'</dd><dt>执行身份</dt><dd>'+(chosen.uid===null?'历史未保存，不反推':'UID '+chosen.uid)+'</dd><dt>本次截止</dt><dd>'+fmtTime(chosen.deadline,t.schedule?.zone)+'</dd><dt>执行说明</dt><dd>'+esc(chosen.detail)+'</dd></dl></div>':'');
+  }
+  function targetPage(){return '<section class="pb-box pb-pad"><h2>PBS 主存储</h2><p class="pb-sub">供 '+state.tasks.filter(t=>t.target==='PBS 主存储').length+' 个 Task 引用</p><dl class="pb-kv"><dt>服务器</dt><dd>pbs.example.lan:8007</dd><dt>Datastore</dt><dd>nas-backups</dd><dt>命名空间</dt><dd>根命名空间</dd><dt>认证</dt><dd>已配置目标凭据 <span class="pb-badge pb-ok">已保存</span></dd></dl><div class="pb-note">手动和定时复用本目标凭据，不在 Task 或执行记录中另存密码、Token。</div></section>';}
+  function snapshotsPage(){
+    if(createKind==='restore') return createForm();
+    return '<section class="pb-box pb-pad"><h2>家庭照片 · 备份快照</h2><p class="pb-sub">PBS 主存储 / nas-backups</p><div class="pb-table-wrap"><table aria-label="快照列表"><thead><tr><th>快照</th><th>归档</th><th></th></tr></thead><tbody><tr><td>2026-12-11 02:00<small>host/gui-photos/2026-12-10T18:00:00Z</small></td><td>data.pxar</td><td><button data-create="restore">恢复到新目录</button></td></tr></tbody></table></div></section><p class="pb-sub">提交恢复后先创建 restore Task，再形成新的 Run。手动重试沿用该 Task，产生新的执行记录。</p>';
+  }
+  function settingsPage(){return '<section class="pb-box pb-pad"><h2>定时执行并发</h2><p class="pb-sub">当前运行 '+occupied()+' / '+state.limit+'，等待 '+waiting()+'</p><form id="pb-settings-form"><label class="pb-field">最大同时执行数量<select name="limit">'+Array.from({length:8},(_,i)=>option(i+1,i+1,state.limit)).join('')+'</select></label><div class="pb-note">默认 2，可设置 1–8。定时请求按接收顺序等待，等待计入超时。调低上限不停止运行中的执行；手动执行不占此额度。</div><div class="pb-footer-actions"><button class="pb-primary" type="button" data-submit="local">保存设置</button></div></form></section>';}
+  function createForm(){
+    const restoreMode=createKind==='restore';
+    return '<section class="pb-box pb-pad"><h2>'+(restoreMode?'创建恢复任务':'新建备份任务')+'</h2><p class="pb-sub">'+(restoreMode?'从指定快照恢复到新目录，提交后创建 Task 并执行。':'保存完整任务定义，保存后可手动执行或配置定时。')+'</p><form id="pb-create-form"><div class="pb-fields"><label class="pb-field pb-wide">任务名称<input name="name" value="'+(restoreMode?'恢复家庭照片 · 新目录':'')+'" required></label><label class="pb-field">'+(restoreMode?'目标共享':'来源共享')+'<select name="share">'+(restoreMode?option('恢复区','恢复区','恢复区'):['照片','文档','项目'].map(z=>option(z,z,'照片')).join(''))+'</select></label><label class="pb-field">'+(restoreMode?'新目录名称':'相对目录')+'<input name="path" value="'+(restoreMode?'Family-new':'')+'" '+(restoreMode?'required':'')+'></label><label class="pb-field pb-wide">备份目标<input value="PBS 主存储" readonly></label>'+(restoreMode?'<div class="pb-wide pb-sub pb-mono">快照：host/gui-photos/2026-12-10T18:00:00Z<br>归档：data.pxar</div>':'')+'<div class="pb-wide pb-sub">执行身份默认当前创建者 UID 1001；超时上限 30 分钟，同任务冲突默认 skip。</div></div><p class="pb-error-text" id="pb-create-error" role="alert"></p><div class="pb-footer-actions"><button type="button" data-cancel-create>取消</button><button type="button" data-submit="local" class="pb-primary">'+(restoreMode?'创建并开始恢复':'保存任务')+'</button></div></form></section>';
+  }
+  function render(){shell(state.page==='tasks'?taskPage():state.page==='targets'?targetPage():state.page==='snapshots'?snapshotsPage():settingsPage());}
+  function readDraft(){
+    const form=root.querySelector('#pb-schedule-form'); if(!form||!draft)return;
+    const f=new FormData(form);draft.enabled=f.has('enabled');draft.zone=f.get('zone');
+    if(draft.mode==='cron')draft.expression=f.get('expression');
+    else{draft.frequency=f.get('frequency');draft.time=f.get('time');if(form.querySelector('[name=weekDay]'))draft.days=f.getAll('weekDay').map(Number);if(f.has('monthDay'))draft.monthDay=f.get('monthDay');}
+  }
+  function pump(){
+    for(const r of [...state.runs].reverse()){
+      if(r.trigger==='schedule'&&r.state==='queued'&&occupied()<state.limit&&!state.runs.some(o=>o.taskId===r.taskId&&['running','stopping'].includes(o.state))){r.state='running';r.detail='已取得定时执行名额，开始处理已授权目录；截止不因等待而延后';}
+    }
+  }
+  function start(trigger){
+    const t=selected();if(trigger==='schedule'&&(!t.schedule?.enabled||t.type!=='backup'))return;
+    const previous=active(t.id);const seq=++counter;const when=baseTime+seq*1000;
+    const budget=t.schedule?.enabled&&t.schedule.mode==='cron'&&t.schedule.expression==='*/5 * * * *'?Math.min(t.timeout,300):t.timeout;
+    const r={id:'demo-run-'+Date.now()+'-'+seq,taskId:t.id,kind:t.type,trigger,state:'running',time:when,deadline:when+budget*1000,uid:t.uid,detail:''};
+    if(previous.length&&t.policy==='skip'){r.state='skipped';r.detail='同 Task 的前一个执行尚未结束，按 skip 保留旧执行，本次跳过。';notice='已跳过本次；前一个执行继续。';}
+    else{
+      if(previous.length){for(const p of previous){p.state='cancelled';p.detail='被新请求替换；演示已确认旧执行退出。';}r.previousRunId=previous[0].id;}
+      if(trigger==='schedule'){r.state='queued';r.detail='定时请求按接收顺序领取名额；等待计入本次超时。';}
+      else{r.detail='手动执行在定时额度外启动。'+(previous.length?'旧执行已确认退出。':'');notice=(previous.length?'旧执行已停止，':'')+'手动执行已独立启动，不占定时额度。';}
+    }
+    state.runs.unshift(r);state.tab='runs';state.runDetail=r.id;draft=null;pump();
+    if(trigger==='schedule'&&r.state!=='skipped')notice=(previous.length?'前一个执行已停止。':'')+(r.state==='queued'?'本次定时执行按 FIFO 等待名额。':'定时执行已取得名额并启动。');
+  }
+  root.addEventListener('click',e=>{
+    const b=e.target.closest('button');if(!b||b.disabled)return;
+    if(b.dataset.page){state.page=b.dataset.page;draft=null;createKind=null;notice='';}
+    else if(b.dataset.task){state.selected=b.dataset.task;state.tab='overview';state.runDetail=null;draft=null;notice='';}
+    else if(b.dataset.tab){state.tab=b.dataset.tab;draft=null;notice='';}
+    else if(b.dataset.mode){readDraft();draft.mode=b.dataset.mode;}
+    else if(b.hasAttribute('data-cancel-draft')){draft=null;state.tab='overview';}
+    else if(b.dataset.submit){const form=b.closest('form');if(form&&form.reportValidity())submitForm(form);return;}
+    else if(b.dataset.run)start(b.dataset.run);
+    else if(b.dataset.runDetail){state.runDetail=b.dataset.runDetail;}
+    else if(b.dataset.create){createKind=b.dataset.create;draft=null;notice='';}
+    else if(b.hasAttribute('data-cancel-create')){createKind=null;}
+    else if(b.dataset.sim==='tick'){start('schedule');}
+    else if(b.dataset.sim==='finish'){
+      const r=active(selected().id).find(x=>x.state==='running');if(r){r.state='succeeded';r.detail='演示执行已结束。';notice='所选执行已完成；空出的定时名额供队列中最早的任务使用。';pump();state.tab='runs';}
+    }
+    else return;
+    render();saveState();
+  });
+  root.addEventListener('change',e=>{
+    if(e.target.hasAttribute('data-filter')){state.filter=e.target.value;render();saveState();}
+    else if(e.target.name==='frequency'){readDraft();render();}
+  });
+  function submitForm(form){
+    const f=new FormData(form),t=selected();
+    if(form.id==='pb-schedule-form'){
+      readDraft();if(draft.mode==='simple'&&draft.frequency==='weekly'&&!draft.days.length){root.querySelector('#pb-form-error').textContent='请至少选择一个执行日期。';return;}
+      const before=JSON.stringify(t.schedule);t.schedule=structuredClone(draft);draft=null;
+      if(before!==JSON.stringify(t.schedule)){for(const r of state.runs.filter(r=>r.taskId===t.id&&r.trigger==='schedule'&&r.state==='queued')){r.state='cancelled';r.detail='定时配置变更，取消旧配置等待项。';}}
+      state.tab='overview';notice=t.schedule.mode==='cron'?'演示已保存 Cron 配置；正式保存时由后端 node-cron 校验语法。':'演示定时设置已保存；未运行真实调度器。';pump();
+    }
+    else if(form.id==='pb-execution-form'){
+      const n=Number(f.get('timeout'));if(!Number.isFinite(n)||n<=0)return;t.timeout=n;t.policy=f.get('policy');
+      for(const r of state.runs.filter(r=>r.taskId===t.id&&r.state==='queued')){r.state='cancelled';r.detail='执行配置变更，旧配置等待项取消。';}notice='演示执行设置已保存；已运行的执行保留原配置和截止。';state.tab='overview';pump();
+    }
+    else if(form.id==='pb-settings-form'){state.limit=Number(f.get('limit'));pump();notice='定时并发上限已保存；已有执行继续，手动执行不受此额度限制。';}
+    else if(form.id==='pb-create-form'){
+      const path=String(f.get('path')).trim();if(/(^\/|\\|(^|\/)\.\.?($|\/))/.test(path)){root.querySelector('#pb-create-error').textContent='请使用共享内的相对目录，不能包含父目录跳转。';return;}
+      const restoreMode=createKind==='restore';const task={id:'demo-task-'+Date.now(),name:String(f.get('name')).trim(),type:restoreMode?'restore':'backup',target:'PBS 主存储',share:f.get('share'),path,uid:1001,timeout:1800,policy:'skip',schedule:null,...(restoreMode?{snapshot:'host/gui-photos/2026-12-10T18:00:00Z'}:{})};
+      if(!task.name)return;state.tasks.push(task);state.selected=task.id;state.filter='all';state.page='tasks';state.tab='overview';createKind=null;
+      if(restoreMode)start('manual');else notice='任务已保存，尚未执行。可立即备份，也可配置定时。';
+    }
+    render();saveState();
+  }
+  root.addEventListener('submit',e=>{e.preventDefault();submitForm(e.target);});
+  root.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input')){const form=e.target.closest('form');if(form){e.preventDefault();if(form.reportValidity())submitForm(form);}}});
+  window.addEventListener('openai:set_globals',e=>{const saved=e.detail?.globals?.widgetState?.privateContent;if(isSaved(saved)&&JSON.stringify(saved)!==JSON.stringify({...state,version:1})){restore(saved);render();}});
+  render();
+})();
+</script>
+
+</body>
+</html>

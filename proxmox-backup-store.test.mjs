@@ -11,7 +11,7 @@ async function fixture(t){
   const dir=await mkdtemp(join(tmpdir(),'pb-sqlite-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const {createStateStore}=await import('./proxmox-backup-store.mjs');
-  const store=createStateStore({stateDir:join(dir,'state')});await store.init();
+  let now=Date.now();const store=createStateStore({stateDir:join(dir,'state'),clock:()=>now++});await store.init();
   t.after(()=>store.close());
   return {dir,store,createStateStore};
 }
@@ -98,7 +98,7 @@ test('database replacement, disappearance and exposed rollback journals fail clo
 
 test('unsupported SQLite schema is rejected without resetting data',async t=>{
   const {store,dir,createStateStore}=await fixture(t),file=join(dir,'state/workflow.sqlite');await store.close();
-  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(file);db.exec('PRAGMA user_version=2');db.close();
+  const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(file);db.exec('PRAGMA user_version=99');db.close();
   const before=await readFile(file);
   await assert.rejects(createStateStore({stateDir:join(dir,'state')}).init(),{code:'storage_unavailable'});
   assert.deepEqual(await readFile(file),before);
@@ -110,13 +110,14 @@ test('directory identity replacement cannot redirect writes',async t=>{
   await assert.rejects(store.createTarget({...metadata,secret}),{code:'storage_unavailable'});
 });
 
-test('private SQLite denies an independent uid', {skip:process.platform!=='linux'?'Independent uid permission probe requires isolated Linux':false},async t=>{
+test('private SQLite denies an independent uid', {skip:process.platform!=='linux'?'Independent uid permission probe requires isolated Linux':process.getuid()!==0?'Independent UID probe requires an isolated root test runner; sudo is not used':false},async t=>{
   const {store,dir}=await fixture(t);await store.createTarget({...metadata,secret});
   await chmod(dir,0o755);
   const {spawnSync}=await import('node:child_process');
   const args=['-e','require("fs").readFileSync(process.argv[1])',join(dir,'state/workflow.sqlite')];
-  const probe=process.getuid()===0?spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'}):spawnSync('sudo',['-n','-u','nobody',process.execPath,...args],{encoding:'utf8'});
-  assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
+  const probe=spawnSync(process.execPath,args,{uid:65534,gid:65534,encoding:'utf8'});
+  if(probe.error&&['EPERM','EACCES'].includes(probe.error.code))return t.skip('Independent UID child cannot be launched in this test runner: '+probe.error.code);
+  assert.ifError(probe.error);assert.equal(probe.signal,null);assert.notEqual(probe.status,0);assert.match(probe.stderr,/EACCES/);
 });
 
 test('returning to a previous source does not revive a historical successful configuration',async t=>{
@@ -131,4 +132,83 @@ test('public list and stale metadata queries do not select stored plaintext secr
  DatabaseSync.prototype.prepare=function(sql){queries.push(sql);return prepare.call(this,sql);};
  try{await store.listTasks();await store.listTargets();}finally{DatabaseSync.prototype.prepare=prepare;}
  for(const q of queries.filter(q=>/FROM targets/i.test(q))){assert(!/SELECT\s+\*/i.test(q));assert(!/[, ]secret[, ]/i.test(q.replace(/secret IS NOT NULL/g,'')));}
+});
+
+test('typed tasks persist canonical config and trusted creator without accepting identity from body',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret});
+ const backup=await store.createTask({name:'Typed',type:'backup',targetId:a.id,config:{shareId:'fixture',source:'docs'},execution:{timeoutSeconds:60,overlapPolicy:'replace'}},{creatorUid:0});
+ assert.equal(backup.type,'backup');assert.equal(backup.executionUid,0);assert.equal(backup.config.backupId,'gui-'+backup.id);
+ const updated=await store.updateTask(backup.id,{name:'Renamed',targetId:a.id,config:{shareId:'fixture',source:'docs'},expectedRevision:backup.expectedRevision});assert.deepEqual(updated.execution,{timeoutSeconds:60,overlapPolicy:'replace'});assert.equal(updated.config.backupId,backup.config.backupId);
+ await assert.rejects(store.createTask({name:'Bad',type:'backup',targetId:a.id,config:{shareId:'fixture',source:''},executionUid:1000}),{code:'invalid_task'});
+ const restore=await store.createTask({name:'Restore',type:'restore',targetId:a.id,config:{snapshot:'host/gui-'+backup.id+'/2030-01-01T00:00:00Z',archive:'data.pxar',destinationShareId:'fixture',destination:'restore'}});assert.equal(restore.schedule,null);assert.equal(restore.executionUid,null);
+ await assert.rejects(store.upsertRun(run(backup.id,null,{kind:'restore'})),{code:'invalid_run'});
+ await store.close();const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);const cols=db.prepare('PRAGMA table_info(tasks)').all().map(x=>x.name);assert(!cols.includes('source'));assert(!cols.includes('manual_at'));db.close();
+ const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());assert.equal((await reopened.listTasks()).find(x=>x.id===backup.id).executionUid,0);
+});
+
+test('bridge updates preserve original acceptance sequence and deadline and reject forged legacy',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id)),key=(await store.resolveTask(task.id)).configurationKey;
+ const input=run(task.id,key,{state:'running',finishedAt:undefined});const first=await store.upsertRun(input),last=await store.upsertRun({...input,state:'succeeded',finishedAt:'2030-01-01T00:00:01.000Z'});
+ assert.equal(last.requestSeq,first.requestSeq);assert.equal(last.requestedAt,first.requestedAt);assert.equal(last.deadlineAt,first.deadlineAt);
+ await assert.rejects(store.upsertRun({...last,recordOrigin:'legacy'}),{code:'invalid_run'});
+});
+
+test('canonical schedule enables without a manual success and rejects invalid stored metadata',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask({type:'backup',name:'Typed',targetId:a.id,config:{shareId:'fixture',source:''}});
+ const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};const saved=await store.saveSchedule(task.id,schedule,{executionUid:0});assert.equal(saved.schedule.enabled,true);assert.equal(saved.executionUid,0);
+ await store.close();const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));db.prepare('UPDATE tasks SET schedule=?').run('{"enabled":true,"mode":"cron","timeZone":"invalid","expression":"0 2 * * *"}');db.close();
+ const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());await assert.rejects(reopened.init(),{code:'storage_unavailable'});
+});
+
+test('native queued and running requests recover once on reopen without identity inference',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));
+ const base={taskId:task.id,kind:'backup',trigger:'manual',requestSeq:10,recordOrigin:'native',requestedAt:'2030-01-01T00:00:00.000Z',deadlineAt:'2030-01-01T00:30:00.000Z',executionUid:null,triggeredByUid:null};
+ const queued=await store.upsertRun({...base,id:randomUUID(),state:'queued',startedAt:null});const running=await store.upsertRun({...base,id:randomUUID(),requestSeq:11,state:'running',startedAt:'2030-01-01T00:00:00.000Z'});await store.close();
+ const reopened=createStateStore({stateDir:join(dir,'state'),clock:()=>Date.parse('2030-01-01T01:00:00Z')});await reopened.init();const runs=await reopened.listRuns(task.id);assert.equal(runs.find(x=>x.id===queued.id).state,'cancelled');assert.equal(runs.find(x=>x.id===running.id).state,'interrupted');assert.equal(runs.find(x=>x.id===queued.id).startedAt,null);assert.equal(runs[0].executionUid,null);await reopened.close();
+ const again=createStateStore({stateDir:join(dir,'state')});t.after(()=>again.close());assert.deepEqual(await again.listRuns(task.id),runs);
+});
+
+test('corrupt canonical config cannot expose hidden credentials through read projections',async t=>{
+ const {store,dir,createStateStore}=await fixture(t),a=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(a.id));await store.close();
+ const db=new (await import('node:sqlite')).DatabaseSync(join(dir,'state/workflow.sqlite'));db.prepare('UPDATE tasks SET config=? WHERE id=?').run(JSON.stringify({...task.config,secret:'synthetic-hidden-secret'}),task.id);db.close();
+ const reopened=createStateStore({stateDir:join(dir,'state')});t.after(()=>reopened.close());await assert.rejects(reopened.init(),{code:'storage_unavailable'});
+});
+
+test('editing enabled task and target execution settings preserves the schedule and advances execution versions',async t=>{
+ const {store}=await fixture(t),a=await store.createTarget({...metadata,secret});
+ const task=await store.createTask({name:'Enabled',type:'backup',targetId:a.id,config:{shareId:'fixture',source:'docs'}});
+ const schedule={enabled:true,mode:'simple',timeZone:'Asia/Shanghai',simple:{frequency:'weekly',time:'02:30',weekDays:[1,5]}};
+ await store.saveSchedule(task.id,schedule,{executionUid:0});let current=(await store.listTasks({canonical:true}))[0],key=(await store.resolveTask(task.id)).configurationKey;
+ const scheduleRevision=current.scheduleRevision;
+ for(const patch of [{config:{shareId:'fixture',source:'changed'}},{execution:{timeoutSeconds:60,overlapPolicy:'replace'}}]){
+  const before=current;await store.updateTask(task.id,{name:current.name,targetId:current.targetId,config:{shareId:current.config.shareId,source:current.config.source},...patch,expectedRevision:current.expectedRevision});current=(await store.listTasks({canonical:true}))[0];
+  assert.deepEqual(current.schedule,schedule);assert.equal(current.scheduleRevision,scheduleRevision);assert.equal(current.revision,before.revision+1);assert.equal(current.executionRevision,before.executionRevision+1);
+  const next=(await store.resolveTask(task.id)).configurationKey;assert.notEqual(next,key);key=next;
+ }
+ let target=a;
+ for(const patch of [{host:'changed.example.test'},{secret:'synthetic-rotated-secret'}]){
+  const before=target;target=await store.updateTarget(a.id,{...metadata,host:target.host,...patch,expectedRevision:target.revision});current=(await store.listTasks({canonical:true}))[0];
+  assert.deepEqual(current.schedule,schedule);assert.equal(current.scheduleRevision,scheduleRevision);assert.equal(target.revision,before.revision+1);assert.equal(target.executionRevision,before.executionRevision+1);
+  const next=(await store.resolveTask(task.id)).configurationKey;assert.notEqual(next,key);key=next;
+ }
+});
+
+test('target connection and credential edits keep referenced enabled schedules',async t=>{
+ for(const patch of [{host:'changed.example.test'},{secret:'synthetic-rotated-secret'}])await t.test(Object.keys(patch)[0],async t=>{
+  const {store}=await fixture(t),target=await store.createTarget({...metadata,secret}),task=await store.createTask(taskBody(target.id));const schedule={enabled:true,mode:'cron',timeZone:'UTC',expression:'0 2 * * *'};
+  await store.saveSchedule(task.id,schedule,{executionUid:0});const before=(await store.listTasks({canonical:true}))[0];const updated=await store.updateTarget(target.id,{...metadata,...patch,expectedRevision:target.revision}),after=(await store.listTasks({canonical:true}))[0];
+  assert.deepEqual(after.schedule,schedule);assert.equal(after.scheduleRevision,before.scheduleRevision);assert.equal(updated.executionRevision,target.executionRevision+1);assert.notEqual(after.expectedRevision,before.expectedRevision);
+ });
+});
+
+test('public activeRuns retains earlier and old-configuration active runs independently of latest skipped and revision',async t=>{
+ const {store}=await fixture(t),target=await store.createTarget({...metadata,secret});
+ const task=await store.createTask(taskBody(target.id)),key=(await store.resolveTask(task.id)).configurationKey;
+ const active=run(task.id,key,{state:'running',finishedAt:null});await store.upsertRun(active);
+ await store.upsertRun(run(task.id,key,{state:'skipped',startedAt:null,requestedAt:'2030-01-02T00:00:00.000Z'}));
+ let view=(await store.listTasks())[0];assert.equal(view.lastRun.state,'skipped');assert.deepEqual(view.activeRuns.map(r=>r.id),[active.id]);assert.equal(view.expectedRevision,task.expectedRevision);assert.equal((await store.resolveTask(task.id)).configurationKey,key);assert(!JSON.stringify(view).includes(secret));
+ const updated=await store.updateTask(task.id,{...taskBody(target.id),source:'changed',expectedRevision:view.expectedRevision});
+ const updatedKey=(await store.resolveTask(task.id)).configurationKey;view=(await store.listTasks())[0];assert.equal(view.activeRuns[0].configurationKey,key);assert.equal(view.expectedRevision,updated.expectedRevision);
+ await store.upsertRun({...active,state:'succeeded',finishedAt:'2030-01-01T00:00:02.000Z'});
+ view=(await store.listTasks())[0];assert.deepEqual(view.activeRuns,[]);assert.equal(view.expectedRevision,updated.expectedRevision);assert.equal((await store.resolveTask(task.id)).configurationKey,updatedKey);
 });

@@ -19,7 +19,7 @@ fi
 PB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PB_ROOT"
 [[ "$(node -p 'process.versions.node.split(".")[0]')" == 22 ]]
-npm ci
+npm ci --ignore-scripts
 npm run build
 npm test
 
@@ -30,16 +30,18 @@ cp -R "$PB_ROOT/packages/proxmox-backup" "$PB_STAGE"
 PB_SERVER="$PB_STAGE/app/server"
 mkdir -p "$PB_SERVER" "$PB_STAGE/app/ui/images"
 cp -R "$PB_ROOT/dist-fnos" "$PB_SERVER/"
-cp "$PB_ROOT"/{proxmox-backup-service.mjs,proxmox-backup-model.mjs,proxmox-backup-store.mjs,proxmox-backup-migration.mjs,proxmox-backup-lifecycle.mjs,proxmox-backup-gateway.mjs,proxmox-backup-connection.mjs,proxmox-backup-workflow.mjs,proxmox-backup-task-revision.mjs,proxmox-backup-files.mjs,proxmox-backup-space.mjs,proxmox-backup-shares.mjs,proxmox-backup-process.mjs,proxmox-backup-history.mjs,proxmox-backup-errors.mjs,proxmox-backup-schedule.mjs,proxmox-backup-credentials.mjs,package.json,package-lock.json} "$PB_SERVER/"
+cp "$PB_ROOT"/{proxmox-backup-service.mjs,proxmox-backup-model.mjs,proxmox-backup-store.mjs,proxmox-backup-migration.mjs,proxmox-backup-lifecycle.mjs,proxmox-backup-gateway.mjs,proxmox-backup-connection.mjs,proxmox-backup-workflow.mjs,proxmox-backup-task-revision.mjs,proxmox-backup-files.mjs,proxmox-backup-space.mjs,proxmox-backup-shares.mjs,proxmox-backup-process.mjs,proxmox-backup-history.mjs,proxmox-backup-errors.mjs,proxmox-backup-schedule.mjs,proxmox-backup-cron-adapter.mjs,proxmox-backup-schema.mjs,proxmox-backup-store-upgrade.mjs,proxmox-backup-run-store.mjs,proxmox-backup-run-process.mjs,proxmox-backup-run-worker.mjs,proxmox-backup-operations.mjs,proxmox-backup-cli.mjs,proxmox-backup-executor.mjs,proxmox-backup-scheduler.mjs,proxmox-backup-scheduler-process.mjs,proxmox-backup-query.mjs,proxmox-backup-query-worker.mjs,package.json,package-lock.json} "$PB_SERVER/"
 mkdir -p "$PB_SERVER/bin"
 cp "$PB_ROOT/bin/pb-publish" "$PB_SERVER/bin/pb-publish"
 cp "$PB_ROOT/bin/pb-cli" "$PB_SERVER/bin/pb-cli"
 cp "$PB_ROOT/bin/pb-cleanup" "$PB_SERVER/bin/pb-cleanup"
+cp "$PB_ROOT/bin/pb-run" "$PB_SERVER/bin/pb-run"
 mkdir -p "$PB_SERVER/licenses"
 cp "$PB_ROOT/LICENSE" "$PB_SERVER/licenses/Apache-2.0.txt"
 (
   cd "$PB_SERVER"
-  npm ci --omit=dev
+  npm ci --omit=dev --ignore-scripts
+  cp node_modules/node-cron/LICENSE.md licenses/node-cron-ISC.txt
   rm -f package.json package-lock.json node_modules/.package-lock.json
 )
 python3 - "$PB_STAGE" <<'PY'

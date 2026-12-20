@@ -48,9 +48,9 @@ test('metadata refresh invalidates stale drafts on rename or scope change, but n
 });
 test('source authorization follows the selected grant rather than the presence of some other readable share',()=>{
   assert.equal(typeof subject.canReadSource,'function');
-  assert.equal(subject.canReadSource(saved,[{id:'other',readable:true}]),false);
-  assert.equal(subject.canReadSource(saved,[{id:'shared',readable:false},{id:'other',readable:true}]),false);
-  assert.equal(subject.canReadSource(saved,[{id:'shared',readable:true}]),true);
+  assert.equal(subject.canReadSource({...saved,type:'backup',config:{shareId:'shared',source:'Projects'}},[{id:'other',readable:true}]),false);
+  assert.equal(subject.canReadSource({...saved,type:'backup',config:{shareId:'shared',source:'Projects'}},[{id:'shared',readable:false},{id:'other',readable:true}]),false);
+  assert.equal(subject.canReadSource({...saved,type:'backup',config:{shareId:'shared',source:'Projects'}},[{id:'shared',readable:true}]),true);
 });
 test('initial production workspace offers navigation without auto-opening forms or an operation panel',async()=>{
   const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
@@ -106,3 +106,5 @@ test('saved-target operation panels never request a credential and target editin
   const cascade=renderToStaticMarkup(React.createElement(DeleteConfirmation,{kind:'task',item:saved,runCount:3}));assert.match(cascade,/3 条运行记录/);
  }finally{await vite.close();}
 });
+
+test('fixed execution identity cannot be vetoed by current actor shares',()=>{assert.equal(subject.canReadSource({...saved,type:'backup',config:{shareId:'shared'},executionUid:0},[]),true);});

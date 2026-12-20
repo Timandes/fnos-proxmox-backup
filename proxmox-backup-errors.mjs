@@ -6,7 +6,7 @@ const details=new Set([
   'cli_auth_failed','cli_permission_denied','cli_tls_failed','cli_connect_failed',
   'operation_busy','target_exists','filesystem_denied','size_limit','insufficient_space','operation_interrupted','publication_uncertain',
   'credential_missing','target_not_found','target_changed','runtime_unsupported','storage_unavailable','cross_filesystem','credential_unavailable','token_scope_unverified',
-  'schedule_missed','schedule_blocked','invalid_schedule','schedule_disabled','manual_backup_required',
+  'schedule_unavailable','schedule_missed','schedule_blocked','invalid_schedule','schedule_disabled','manual_backup_required',
 ]);
 // Expose membership without exposing Set mutation to consumers.
 export const RUN_DETAILS=Object.freeze({has:code=>typeof code==='string'&&details.has(code),[Symbol.iterator]:()=>details[Symbol.iterator]()});

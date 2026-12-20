@@ -6,7 +6,7 @@ import {validateTask} from '../proxmox-backup-model.mjs';
 export async function createTask(workflow,body,secret='synthetic-one-operation-secret'){
  const {connection,...fields}=body;
  const target=await workflow.createTarget(1000,{name:'Synthetic repository',...connection,secret});
- return workflow.create(1000,{...fields,targetId:target.id});
+ return workflow.create(1000,{name:fields.name,type:'backup',config:{shareId:fields.shareId,source:fields.source},targetId:target.id,...Object.fromEntries(Object.entries(fields).filter(([k])=>!['name','shareId','source'].includes(k)))});
 }
 export async function updateTask(workflow,id,body){
  const {connection,...fields}=body,old=(await workflow.list()).find(t=>t.id===id);
@@ -24,7 +24,7 @@ export async function seedRun(stateDir,taskId,overrides){
 export function alterTasks(stateDir,transform){
  const db=new DatabaseSync(join(stateDir,'workflow.sqlite'));
  try{for(const row of db.prepare('SELECT * FROM tasks').all()){
-  const next=transform(row);db.prepare('UPDATE tasks SET schedule=?,manual_at=?,manual_for=? WHERE id=?').run(next.schedule,next.manual_at,next.manual_for,row.id);
+  const next=transform(row);db.prepare('UPDATE tasks SET schedule=?,execution_uid=?,config=? WHERE id=?').run(next.schedule,next.execution_uid,next.config,row.id);
  }}finally{db.close();}
 }
 export function appRows(stateDir){

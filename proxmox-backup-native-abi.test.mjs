@@ -8,3 +8,8 @@ test('cleanup adds no newer glibc symbol requirement than the existing native la
  const cleanup=Math.max(...versions(await readFile('bin/pb-cleanup')));
  assert(cleanup<=baseline,`Cleanup requires newer glibc ABI (${cleanup}) than existing helpers (${baseline})`);
 });
+
+test('run supervisor adds no newer glibc symbol requirement than existing helpers',linux,async()=>{
+ const baseline=Math.max(...versions(await readFile('bin/pb-cli')),...versions(await readFile('bin/pb-publish')));
+ assert(Math.max(...versions(await readFile('bin/pb-run')))<=baseline);
+});

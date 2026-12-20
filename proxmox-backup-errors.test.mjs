@@ -25,3 +25,4 @@ test('only returns fixed allowlisted detail codes',()=>{
   assert.equal(safeDetail({toString(){throw Error('must not coerce');}}),'cli_failed');
   assert.equal(classifyCliError({toString(){throw Error('must not coerce');}}),'cli_failed');
 });
+test('scheduling unavailability is a stable non-secret run detail',()=>{assert.equal(safeDetail('schedule_unavailable'),'schedule_unavailable');});

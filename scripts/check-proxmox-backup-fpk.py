@@ -18,6 +18,8 @@ parser.add_argument("--signed", action="store_true")
 parser.add_argument("--extract-app", metavar="NEW_DIRECTORY")
 parser.add_argument("--extract-package", metavar="NEW_DIRECTORY")
 args = parser.parse_args()
+source_version = json.loads((Path(__file__).resolve().parent.parent / "package.json").read_text())["version"]
+assert re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", source_version), "invalid source version"
 
 def normalized(name):
     assert isinstance(name, str) and name and "\\" not in name
@@ -73,7 +75,7 @@ def read(archive, name):
 with tarfile.open(args.package, "r:*") as package:
     validate(package)
     manifest = dict(tuple(part.strip() for part in line.split("=", 1)) for line in read(package, "manifest").decode().splitlines() if "=" in line)
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == source_version, "FPK and source versions must match"
     assert manifest["appname"] == "proxmox-backup"
     assert manifest["display_name"] == "Proxmox Backup"
     assert manifest["platform"] == "x86"
@@ -112,7 +114,7 @@ with tarfile.open(args.package, "r:*") as package:
         assert b"Apache License" in read(app, "server/licenses/Apache-2.0.txt")
         read(app, "server/proxmox-backup-gateway.mjs")
         read(app, "server/proxmox-backup-connection.mjs")
-        for module in ("workflow", "files", "space", "shares", "process", "history", "errors", "schedule", "credentials", "task-revision", "model", "store", "migration", "lifecycle", "service"):
+        for module in ("workflow", "files", "space", "shares", "process", "history", "errors", "schedule", "task-revision", "model", "store", "migration", "lifecycle", "service", "cron-adapter", "schema", "store-upgrade", "run-store", "run-process", "run-worker", "operations", "cli", "executor", "scheduler", "scheduler-process", "query", "query-worker"):
             read(app, f"server/proxmox-backup-{module}.mjs")
         helper = read(app, "server/bin/pb-publish")
         assert helper[:4] == b"\x7fELF" and helper[18:20] == b"\x3e\x00", "publish helper must be Linux x86-64"
@@ -123,12 +125,22 @@ with tarfile.open(args.package, "r:*") as package:
         cleanup=read(app,"server/bin/pb-cleanup")
         assert cleanup[:4]==b'\x7fELF' and cleanup[18:20]==b'\x3e\x00'
         assert next(m for m in app if m.name.removeprefix('./')=='server/bin/pb-cleanup').mode & 0o777 == 0o700
+        supervisor = read(app, "server/bin/pb-run")
+        assert supervisor[:5] == b'\x7fELF\x02' and supervisor[5:6] == b'\x01' and supervisor[18:20] == b'\x3e\x00', "run supervisor must be Linux x86-64 ELF64 little-endian"
+        assert next(m for m in app if m.name.removeprefix('./') == 'server/bin/pb-run').mode & 0o777 == 0o700
+        cron = json.loads(read(app, "server/node_modules/node-cron/package.json"))
+        assert cron["name"] == "node-cron" and cron["version"] == "4.6.0" and cron["license"] == "ISC"
+        license_text = read(app, "server/licenses/node-cron-ISC.txt")
+        assert b"ISC License" in license_text and b"Permission to use, copy, modify" in license_text and b"THE SOFTWARE IS PROVIDED" in license_text
         abi=lambda data:max((tuple(map(int,m)) for m in re.findall(rb'GLIBC_(\d+)\.(\d+)',data)),default=(0,0))
+        assert abi(supervisor)<=max(abi(helper),abi(launcher)), 'run supervisor raises the native runtime ABI requirement'
         assert abi(cleanup)<=max(abi(helper),abi(launcher)), 'cleanup helper raises the native runtime ABI requirement'
         read(app, "server/dist-fnos/index.html")
         assert any("测试连接".encode() in read(app, n) for n in (m.name.removeprefix("./") for m in app) if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
         assert json.loads(read(app, "server/node_modules/express/package.json"))["name"] == "express"
         names = {m.name.removeprefix("./") for m in app}
+        assert not any(n.startswith("server/node_modules/happy-dom/") or n.startswith("server/node_modules/vite/") for n in names), "development dependency in production package"
+        assert "server/package.json" not in names and "server/package-lock.json" not in names
         assert not any(PurePosixPath(n).name in {"proxmox-backup-client", "proxmox-backup-server.mjs", "vite", ".DS_Store", "developer.key"} for n in names)
         assert any(b"CLI \xe7\x89\x88\xe6\x9c\xac\xe6\x8e\xa2\xe6\xb5\x8b" in read(app, n) for n in names if n.startswith("server/dist-fnos/assets/") and n.endswith(".js"))
         for n in names:

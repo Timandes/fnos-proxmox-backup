@@ -8,17 +8,12 @@ import {fail,validateTarget,validateTask,validateStoredRun,executionKey,taskExpe
 import {parseSchedule} from './proxmox-backup-schedule.mjs';
 import {readLegacyState} from './proxmox-backup-migration.mjs';
 
-const schema=`
- CREATE TABLE targets(id TEXT PRIMARY KEY,name TEXT NOT NULL,connection TEXT NOT NULL,secret TEXT,revision INTEGER NOT NULL CHECK(revision>0),execution_revision INTEGER NOT NULL CHECK(execution_revision>0));
- CREATE TABLE metadata(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
- INSERT INTO metadata VALUES('migration_pending',1);
- CREATE TABLE tasks(id TEXT PRIMARY KEY,name TEXT NOT NULL,share_id TEXT NOT NULL,source TEXT NOT NULL,target_id TEXT NOT NULL REFERENCES targets(id) ON DELETE RESTRICT,backup_id TEXT NOT NULL,archive TEXT NOT NULL CHECK(archive='data.pxar'),revision INTEGER NOT NULL CHECK(revision>0),schedule TEXT NOT NULL,execution_revision INTEGER NOT NULL CHECK(execution_revision>0),manual_at TEXT,manual_for TEXT);
- CREATE TABLE runs(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,started_at TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('running','succeeded','failed','interrupted','skipped')),configuration_key TEXT,body TEXT NOT NULL);
- CREATE INDEX runs_task_time ON runs(task_id,started_at DESC,id DESC);
- PRAGMA user_version=1;`;
+import {createRunStore} from './proxmox-backup-run-store.mjs';
+import {schema,writeRun} from './proxmox-backup-schema.mjs';
+import {upgradeStore,insertTask,normalizeLegacyTask,recoverRun,checkIntegrity} from './proxmox-backup-store-upgrade.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
 
-export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
+export function createStateStore({stateDir,clock=Date.now,historyLimit=500,deferNativeRecovery=false}={}){
   let database,initializing,directoryHandle,directoryIdentity,closed=false;
   const diskFile=typeof stateDir==='string'?join(stateDir,'workflow.sqlite'):undefined;
   let file,fileIdentity;
@@ -41,21 +36,37 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
   function targetRow(id,includeSecret=false){const r=database.prepare('SELECT id,name,connection,revision,execution_revision,secret IS NOT NULL AS configured'+(includeSecret?',secret':'')+' FROM targets WHERE id=?').get(id);if(!r)fail('target_not_found',404);return {id:r.id,name:r.name,connection:JSON.parse(r.connection),...(includeSecret?{secret:r.secret}:{}),credentialConfigured:!!r.configured,revision:r.revision,executionRevision:r.execution_revision};}
   function publicTarget(t){return {id:t.id,name:t.name,...t.connection,revision:t.revision,executionRevision:t.executionRevision,credentialConfigured:t.credentialConfigured??typeof t.secret==='string',taskCount:database.prepare('SELECT count(*) AS n FROM tasks WHERE target_id=?').get(t.id).n};}
   function taskRow(id){const r=database.prepare('SELECT * FROM tasks WHERE id=?').get(id);if(!r)fail('task_not_found',404);
-    const s=JSON.parse(r.schedule),keys=['enabled','time','timeZone','ownerUid','nextRunAt'];
-    if(!s||typeof s.enabled!=='boolean'||Object.keys(s).some(k=>!keys.includes(k))||!s.enabled&&Object.keys(s).length!==1)fail('storage_unavailable',503);
-    try{parseSchedule(s.enabled?{enabled:true,time:s.time,timeZone:s.timeZone}:s);}catch{fail('storage_unavailable',503);}
-    if(s.enabled&&(!Number.isInteger(s.ownerUid)||s.ownerUid<0||s.ownerUid>0xfffffffe||typeof s.nextRunAt!=='string'||!Number.isFinite(Date.parse(s.nextRunAt))||new Date(s.nextRunAt).toISOString()!==s.nextRunAt||!r.manual_at||r.manual_for!==executionKey({id:r.id,shareId:r.share_id,source:r.source,targetId:r.target_id,executionRevision:r.execution_revision},targetRow(r.target_id))))fail('storage_unavailable',503);
-    return {id:r.id,name:r.name,shareId:r.share_id,source:r.source,targetId:r.target_id,backupId:r.backup_id,archive:r.archive,revision:r.revision,executionRevision:r.execution_revision,schedule:JSON.parse(r.schedule),...(r.manual_at?{manualBackupAt:r.manual_at,manualBackupFor:r.manual_for}:{})};}
-  function runRows(id){return database.prepare('SELECT body FROM runs WHERE task_id=? ORDER BY started_at DESC,id DESC').all(id).map(r=>JSON.parse(r.body));}
-  function publicTask(t){const a=targetRow(t.targetId),key=executionKey(t,a),last=runRows(t.id).find(r=>r.configurationKey===key);return {...t,targetRevision:a.revision,expectedRevision:taskExpected(t,a),state:last?.state??'idle',...(last?{lastRun:last}:{}),...(t.manualBackupFor===key?{}:{manualBackupAt:undefined,manualBackupFor:undefined})};}
+    const config=JSON.parse(r.config),execution=JSON.parse(r.execution),inputConfig={...config};
+    if(r.type==='backup'){if(config.backupId!=='gui-'+r.id||config.archive!=='data.pxar')fail('storage_unavailable',503);delete inputConfig.backupId;delete inputConfig.archive;}
+    validateTask({name:r.name,type:r.type,targetId:r.target_id,config:inputConfig,execution});
+    if(r.execution_uid!==null&&(!Number.isSafeInteger(r.execution_uid)||r.execution_uid<0||r.execution_uid>0xfffffffe))fail('storage_unavailable',503);
+    return {id:r.id,name:r.name,type:r.type,targetId:r.target_id,config,schedule:r.schedule===null?null:parseSchedule(JSON.parse(r.schedule)),execution,executionUid:r.execution_uid,revision:r.revision,executionRevision:r.execution_revision,scheduleRevision:r.schedule_revision,scheduleCheckpoint:r.schedule_checkpoint===null?null:JSON.parse(r.schedule_checkpoint)};}
+  function runRows(id){return database.prepare('SELECT body,record_origin FROM runs WHERE task_id=? ORDER BY COALESCE(requested_at,started_at) DESC,id DESC').all(id).map(r=>validateStoredRun(JSON.parse(r.body),{taskType:taskRow(id).type,legacy:r.record_origin==='legacy'}));}
+  function publicTask(t,{canonical=false}={}){const a=targetRow(t.targetId),key=executionKey(t,a),runs=runRows(t.id),last=runs.find(r=>r.configurationKey===key),manual=runs.find(r=>r.kind==='backup'&&r.trigger==='manual'&&r.state==='succeeded'&&r.configurationKey===key);
+    // Transitional read aliases for the v1 workflow/UI, never persisted as a second source.
+    const schedule=t.schedule&&{...t.schedule};
+    return {...t,activeRuns:runs.filter(r=>['queued','running','stopping'].includes(r.state)),...(!canonical&&t.type==='backup'?t.config:{}),schedule:!canonical&&t.type==='backup'?(schedule??{enabled:false}):schedule,targetRevision:a.revision,expectedRevision:taskExpected({...t,schedule:!canonical&&t.type==='backup'?(schedule??{enabled:false}):schedule},a),state:last?.state??'idle',...(last?{lastRun:last}:{}),...(!canonical&&manual?{manualBackupAt:manual.finishedAt,manualBackupFor:key}:{})};}
   function putTarget(t){database.prepare('INSERT INTO targets VALUES(?,?,?,?,?,?)').run(t.id,t.name,JSON.stringify(t.connection),t.secret,t.revision,t.executionRevision);}
-  function putTask(t){database.prepare('INSERT INTO tasks(id,name,share_id,source,target_id,backup_id,archive,revision,schedule,execution_revision) VALUES(?,?,?,?,?,?,?,?,?,?)').run(t.id,t.name,t.shareId,t.source,t.targetId,t.backupId,t.archive,t.revision,JSON.stringify(t.schedule??{enabled:false}),t.executionRevision??1);}
-  function putRun(value){
-    const r=validateStoredRun(value),existing=database.prepare('SELECT task_id FROM runs WHERE id=?').get(r.id);
-    if(existing&&existing.task_id!==r.taskId)fail('invalid_run');taskRow(r.taskId);
-    database.prepare('INSERT INTO runs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at,state=excluded.state,configuration_key=excluded.configuration_key,body=excluded.body').run(r.id,r.taskId,r.startedAt,r.state,r.configurationKey??null,JSON.stringify(r));
-    database.prepare('DELETE FROM runs WHERE id IN (SELECT id FROM runs ORDER BY started_at DESC,id DESC LIMIT -1 OFFSET ?)').run(historyLimit);
-    if(r.kind==='backup'&&r.trigger==='manual'&&r.state==='succeeded'&&r.configurationKey===executionKey(taskRow(r.taskId),targetRow(taskRow(r.taskId).targetId)))database.prepare('UPDATE tasks SET manual_at=?,manual_for=? WHERE id=?').run(r.finishedAt,r.configurationKey,r.taskId);
+  function putTask(t){insertTask(database,t);}
+  function pruneRuns(){database.prepare("DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE state NOT IN ('queued','running','stopping') ORDER BY COALESCE(requested_at,started_at) DESC,id DESC LIMIT -1 OFFSET ?)").run(historyLimit);}
+  function putRun(value,{migration=false}={}){
+    const task=taskRow(value.taskId),existing=database.prepare('SELECT task_id,record_origin,body FROM runs WHERE id=?').get(value.id);
+    if(existing&&existing.task_id!==value.taskId)fail('invalid_run');
+    if(!migration&&value.recordOrigin==='legacy')fail('invalid_run');
+    let input=value;
+    if(!migration&&!Object.hasOwn(value,'requestSeq')&&!Object.hasOwn(value,'recordOrigin')){
+      // Old internal writer: facts describe this new acceptance, never migrated history.
+      if(existing){const accepted=JSON.parse(existing.body);if(existing.record_origin!=='native')fail('invalid_run');input={...accepted,...value};}
+      else{
+        const seq=database.prepare("UPDATE metadata SET value=value+1 WHERE key='run_sequence' RETURNING value").get().value,now=new Date(clock()).toISOString();
+        input={...value,recordOrigin:'native',requestSeq:seq,requestedAt:now,deadlineAt:new Date(Date.parse(now)+task.execution.timeoutSeconds*1000).toISOString(),executionUid:task.executionUid,triggeredByUid:null};
+        if(input.trigger==='schedule'&&(!input.triggerKey||!input.scheduledAt||!input.triggeredAt||!input.nextScheduledAt))fail('invalid_run');
+      }
+      if(input.state==='skipped')input.startedAt=null;
+    }
+    const r=validateStoredRun(input,{taskType:task.type,legacy:migration});writeRun(database,r);
+    if(!migration)database.prepare("UPDATE metadata SET value=max(value,?) WHERE key='run_sequence'").run(r.requestSeq);
+    if(!migration)pruneRuns();
     return r;
   }
   async function init(){
@@ -75,7 +86,7 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
         try{
           const handle=await fs.open(temporary,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|constants.O_NOFOLLOW,0o600);await handle.chmod(0o600);await handle.close();
           database=new DatabaseSync(temporary);pragmas(database);database.exec(schema);
-          transaction(()=>{for(const t of legacy.targets)putTarget(t);for(const t of legacy.tasks)putTask(t);for(const r of legacy.runs)putRun(r);});
+          transaction(()=>{for(const t of legacy.targets)putTarget(t);for(const t of legacy.tasks)putTask(t);for(const r of legacy.runs)putRun(r,{migration:true});checkIntegrity(database);database.exec('PRAGMA user_version=2');});
           if(database.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||database.prepare('PRAGMA foreign_key_check').all().length)fail('storage_unavailable',503);
           database.close();database=undefined;
           const handle2=await fs.open(temporary,constants.O_RDONLY|constants.O_NOFOLLOW);await handle2.sync();await handle2.close();await checkDirectory();
@@ -87,7 +98,8 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
         }finally{database?.close();database=undefined;await fs.rm(temporary,{force:true});await fs.rm(temporary+'-journal',{force:true});}
       }
       fileIdentity=await fs.lstat(file);await checkFiles();database=new DatabaseSync(file);pragmas(database);
-      if(database.prepare('PRAGMA user_version').get().user_version!==1||database.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||database.prepare('PRAGMA foreign_key_check').all().length)fail('storage_unavailable',503);
+      await upgradeStore({database,stateDir:root,clock});
+      if(database.prepare('PRAGMA user_version').get().user_version!==2||database.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||database.prepare('PRAGMA foreign_key_check').all().length)fail('storage_unavailable',503);
       if(database.prepare("SELECT value FROM metadata WHERE key='migration_pending'").get()?.value===1){
         for(const name of ['tasks.json','runs.json']){
           const source=join(root,name),backup=source+'.migrated',s=await fs.lstat(source).catch(e=>{if(e.code!=='ENOENT')throw e;});
@@ -97,32 +109,61 @@ export function createStateStore({stateDir,clock=Date.now,historyLimit=500}={}){
         }
         await directoryHandle.sync();database.prepare("UPDATE metadata SET value=0 WHERE key='migration_pending'").run();
       }
-      transaction(()=>{for(const row of database.prepare("SELECT body FROM runs WHERE state='running'").all()){const r=JSON.parse(row.body);putRun({...r,state:'interrupted',detail:'operation_interrupted',finishedAt:new Date(Math.max(clock(),Date.parse(r.startedAt))).toISOString()});}});
+      for(const row of database.prepare('SELECT id FROM tasks').all())taskRow(row.id);
+      transaction(()=>{for(const row of database.prepare("SELECT body,record_origin FROM runs WHERE state IN ('running','stopping','queued')").all()){
+        if(deferNativeRecovery&&row.record_origin==='native')continue;
+        const r=recoverRun(JSON.parse(row.body),clock);writeRun(database,validateStoredRun(r,{taskType:taskRow(r.taskId).type,legacy:row.record_origin==='legacy'}));
+      }});
+
     })().catch(async e=>{database?.close();database=undefined;await directoryHandle?.close();directoryHandle=undefined;if(['workflow_unavailable','runtime_unsupported'].includes(e.code))throw e;fail('storage_unavailable',503);});
     return initializing;
   }
   async function access(fn){await init();try{await checkFiles();const result=fn();await checkFiles();return copy(result);}catch(e){if(e.code)throw e;fail('storage_unavailable',503);}}
   const targetVersion=(t,v)=>{if(v!==t.revision)fail('target_changed',409);};
-  const taskVersion=(t,v)=>{if(v!==undefined&&v!==taskExpected(t,targetRow(t.targetId)))fail('task_changed',409);};
+  const taskVersion=(t,v)=>{if(v!==undefined&&v!==taskExpected(t,targetRow(t.targetId))&&v!==taskExpected({...t,schedule:t.type==='backup'?(t.schedule??{enabled:false}):t.schedule},targetRow(t.targetId)))fail('task_changed',409);};
+  const runStore=createRunStore({db:()=>database,access,transaction,taskRow,targetRow,taskVersion,publicTask,clock,pruneRuns});
   return {
+    ...runStore.methods,
     init,
+    // Trusted caller must prove OS recovery before releasing native claims.
+    recoverNativeRuns:()=>access(()=>transaction(()=>{for(const row of database.prepare("SELECT body FROM runs WHERE record_origin='native' AND state IN ('running','stopping','queued')").all()){const r=recoverRun(JSON.parse(row.body),clock);writeRun(database,validateStoredRun(r,{taskType:taskRow(r.taskId).type}));}return null;})),
     async close(){if(closed)return;closed=true;try{await initializing;}catch{}database?.close();database=undefined;await directoryHandle?.close();directoryHandle=undefined;},
     listTargets:()=>access(()=>database.prepare('SELECT id FROM targets ORDER BY rowid').all().map(r=>publicTarget(targetRow(r.id)))),
     createTarget:body=>access(()=>transaction(()=>{if(database.prepare('SELECT count(*) AS n FROM targets').get().n>=1000)fail('size_limit',413);const t={id:randomUUID(),...validateTarget(body),revision:1,executionRevision:1};putTarget(t);return publicTarget(t);})),
     updateTarget:(id,body)=>access(()=>transaction(()=>{targetVersion(targetRow(id),body.expectedRevision);const old=targetRow(id,true);const next=validateTarget(body,{old}),changed=JSON.stringify(next.connection)!==JSON.stringify(old.connection)||next.secret!==old.secret;
       database.prepare('UPDATE targets SET name=?,connection=?,secret=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(next.name,JSON.stringify(next.connection),next.secret,changed?1:0,id);
-      if(changed)database.prepare('UPDATE tasks SET manual_at=NULL,manual_for=NULL,schedule=? WHERE target_id=?').run('{"enabled":false}',id);return publicTarget(targetRow(id));})),
+      if(changed)for(const row of database.prepare('SELECT id FROM tasks WHERE target_id=?').all(id))runStore.cancelQueuedSync({taskId:row.id});
+      return publicTarget(targetRow(id));})),
     deleteTarget:(id,revision)=>access(()=>transaction(()=>{const t=targetRow(id);targetVersion(t,revision);const refs=database.prepare('SELECT id,name FROM tasks WHERE target_id=?').all(id);if(refs.length)throw Object.assign(new Error('target_in_use'),{code:'target_in_use',status:409,tasks:refs});database.prepare('DELETE FROM targets WHERE id=?').run(id);return {deleted:true};})),
     resolveTarget:id=>access(()=>{const t=targetRow(id,true);if(typeof t.secret!=='string')fail('credential_missing',409);return {target:publicTarget(t),secret:t.secret};}),
-    listTasks:()=>access(()=>database.prepare('SELECT id FROM tasks ORDER BY rowid').all().map(r=>publicTask(taskRow(r.id)))),
-    createTask:body=>access(()=>transaction(()=>{if(database.prepare('SELECT count(*) AS n FROM tasks').get().n>=1000)fail('size_limit',413);const t={id:randomUUID(),...validateTask(body),archive:'data.pxar',revision:1,executionRevision:1,schedule:{enabled:false}};targetRow(t.targetId);t.backupId='gui-'+t.id;putTask(t);return publicTask(t);})),
-    updateTask:(id,body)=>access(()=>transaction(()=>{const old=taskRow(id);taskVersion(old,body.expectedRevision);const t=validateTask(body);targetRow(t.targetId);const changed=t.source!==old.source||t.shareId!==old.shareId||t.targetId!==old.targetId;
-      database.prepare('UPDATE tasks SET name=?,share_id=?,source=?,target_id=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(t.name,t.shareId,t.source,t.targetId,changed?1:0,id);if(changed)database.prepare('UPDATE tasks SET manual_at=NULL,manual_for=NULL,schedule=? WHERE id=?').run('{"enabled":false}',id);return publicTask(taskRow(id));})),
-    resolveTask:id=>access(()=>{const t=taskRow(id),a=targetRow(t.targetId,true);if(typeof a.secret!=='string')fail('credential_missing',409);return {task:publicTask(t),target:publicTarget(a),secret:a.secret,configurationKey:executionKey(t,a)};}),
-    deleteTask:(id,revision)=>access(()=>transaction(()=>{const t=taskRow(id);taskVersion(t,revision);if(runRows(id).some(r=>r.state==='running'))fail('operation_busy',409);database.prepare('DELETE FROM tasks WHERE id=?').run(id);return {deleted:true};})),
+    listTasks:(options)=>access(()=>database.prepare('SELECT id FROM tasks ORDER BY rowid').all().map(r=>publicTask(taskRow(r.id),options))),
+    createTask:(body,{creatorUid=null}={})=>access(()=>transaction(()=>{if(database.prepare('SELECT count(*) AS n FROM tasks').get().n>=1000)fail('size_limit',413);
+      if(creatorUid!==null&&(!Number.isSafeInteger(creatorUid)||creatorUid<0||creatorUid>0xfffffffe))fail('invalid_task');
+      const input=validateTask(body),id=randomUUID(),typed=input.type?input:{name:input.name,type:'backup',targetId:input.targetId,config:{shareId:input.shareId,source:input.source},execution:{timeoutSeconds:1800,overlapPolicy:'skip'}};
+      const t={id,...typed,config:{...typed.config,...(typed.type==='backup'?{backupId:'gui-'+id,archive:'data.pxar'}:{})},revision:1,executionRevision:1,scheduleRevision:1,schedule:null,executionUid:creatorUid,scheduleCheckpoint:null};targetRow(t.targetId);putTask(t);return publicTask(t);})),
+    updateTask:(id,body)=>access(()=>transaction(()=>{const old=taskRow(id);taskVersion(old,body.expectedRevision);
+      const flat=!('type' in body)&&!('config' in body)&&old.type==='backup';
+      const input=flat?validateTask(body):validateTask(body,{old});const t=flat?{name:input.name,type:'backup',targetId:input.targetId,config:{shareId:input.shareId,source:input.source},execution:old.execution}:input;
+      const config={...t.config,...(t.type==='backup'?{backupId:old.config.backupId,archive:old.config.archive}:{})};targetRow(t.targetId);
+      const changed=JSON.stringify(config)!==JSON.stringify(old.config)||t.targetId!==old.targetId||JSON.stringify(t.execution)!==JSON.stringify(old.execution);
+      database.prepare('UPDATE tasks SET name=?,config=?,target_id=?,execution=?,revision=revision+1,execution_revision=execution_revision+? WHERE id=?').run(t.name,JSON.stringify(config),t.targetId,JSON.stringify(t.execution),changed?1:0,id);
+      if(changed)runStore.cancelQueuedSync({taskId:id});
+      return publicTask(taskRow(id));})),
+    resolveTask:(id,options)=>access(()=>{const t=taskRow(id),a=targetRow(t.targetId,true);if(typeof a.secret!=='string'&&!options?.allowMissingCredential)fail('credential_missing',409);return {task:publicTask(t,options),target:publicTarget(a),secret:a.secret??null,configurationKey:executionKey(t,a)};}),
+    deleteTask:(id,revision)=>access(()=>transaction(()=>{const t=taskRow(id);taskVersion(t,revision);if(runRows(id).some(r=>['queued','running','stopping'].includes(r.state)))fail('operation_busy',409);database.prepare('DELETE FROM tasks WHERE id=?').run(id);return {deleted:true};})),
     listRuns:id=>access(()=>{taskRow(id);return runRows(id);}),
     upsertRun:run=>access(()=>transaction(()=>putRun(run))),
-    deleteRun:(taskId,id,revision)=>access(()=>transaction(()=>{const t=taskRow(taskId);taskVersion(t,revision);const r=runRows(taskId).find(r=>r.id===id);if(!r)fail('run_not_found',404);if(r.state==='running')fail('operation_busy',409);database.prepare('DELETE FROM runs WHERE id=? AND task_id=?').run(id,taskId);return {deleted:true};})),
-    saveSchedule:(id,schedule)=>access(()=>transaction(()=>{taskRow(id);database.prepare('UPDATE tasks SET schedule=? WHERE id=?').run(JSON.stringify(schedule),id);return publicTask(taskRow(id));})),
+    deleteRun:(taskId,id,revision)=>access(()=>transaction(()=>{const t=taskRow(taskId);taskVersion(t,revision);const r=runRows(taskId).find(r=>r.id===id);if(!r)fail('run_not_found',404);if(['queued','running','stopping'].includes(r.state))fail('operation_busy',409);database.prepare('DELETE FROM runs WHERE id=? AND task_id=?').run(id,taskId);return {deleted:true};})),
+    saveSchedule:(id,schedule,{executionUid,expectedRevision}={})=>access(()=>transaction(()=>{const old=taskRow(id);taskVersion(old,expectedRevision);if(old.type!=='backup')fail('invalid_schedule');
+      if(schedule?.mode&&['time','ownerUid','nextRunAt'].some(k=>Object.hasOwn(schedule,k))){
+        const {time,ownerUid,nextRunAt,...definition}=schedule;
+        if(time!==undefined&&(definition.mode!=='simple'||definition.simple?.frequency!=='daily'||time!==definition.simple.time)||ownerUid!=null&&(!Number.isSafeInteger(ownerUid)||ownerUid<0||ownerUid>0xfffffffe)||nextRunAt!==undefined&&(typeof nextRunAt!=='string'||!Number.isFinite(Date.parse(nextRunAt))))fail('invalid_schedule');schedule=definition;
+      }
+      const legacy=schedule&&!schedule.mode;const canonical=legacy?normalizeLegacyTask({...old,...old.config,schedule}).schedule:parseSchedule(schedule);
+      const changed=JSON.stringify(canonical)!==JSON.stringify(old.schedule);
+      if(canonical?.enabled&&old.executionUid===null){if(executionUid===undefined)fail('authorization_required',409);runStore.bind(old,executionUid);}
+      database.prepare('UPDATE tasks SET schedule=?,schedule_revision=schedule_revision+? WHERE id=?').run(canonical?JSON.stringify(canonical):null,changed?1:0,id);
+      if(changed)runStore.cancelQueuedSync({taskId:id,scheduledOnly:true,detail:canonical?.enabled?'operation_interrupted':'schedule_disabled'});
+      return publicTask(taskRow(id));})),
   };
 }

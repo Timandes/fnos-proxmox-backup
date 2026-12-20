@@ -14,6 +14,27 @@ test('status CSRF response header is reused only in memory and cleared on failed
  await workflowRequest('tasks',{method:'POST',secure:true,body:{}},transport);assert(!Object.hasOwn(sent.options.headers,'X-PB-CSRF'));
 });
 
+test('pending read-only status refresh preserves the last valid CSRF token for concurrent writes',async()=>{
+ const token='b'.repeat(64),replacement='c'.repeat(64);
+ const response=value=>({ok:true,headers:{get:()=>value},json:async()=>({})});
+ await workflowRequest('status',{},async()=>response(token));
+ let release;const pending=workflowRequest('status',{},()=>new Promise(resolve=>{release=resolve;}));
+ let sent;const write=async(url,options)=>{sent=options.headers['X-PB-CSRF'];return response(null);};
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,token);
+ release(response(replacement));await pending;
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,replacement);
+ let staleRelease;const stale=workflowRequest('status',{},()=>new Promise(resolve=>{staleRelease=resolve;}));
+ await workflowRequest('status',{},async()=>response(replacement));staleRelease(response(token));await stale;
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,replacement,'late status response must not replace newer token');
+ await assert.rejects(workflowRequest('status',{},async()=>{throw Error('synthetic transport');}),{code:'transport_failed'});
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,undefined,'failed status completion clears token');
+ let failOld;const obsolete=workflowRequest('status',{},()=>new Promise((resolve,reject)=>{failOld=reject;})).catch(error=>error);
+ await workflowRequest('status',{},async()=>response(replacement));failOld(Error('stale synthetic transport'));assert.equal((await obsolete).code,'transport_failed');
+ await workflowRequest('tasks',{method:'POST',secure:true,body:{}},write);assert.equal(sent,replacement,'old failed status must not clear a newer successful token');
+
+
+});
+
 test('single-operation credentials clear before transport and travel only in JSON POST body', async () => {
   const input = {value: 'synthetic-once-secret'};
   const form = {elements: {namedItem: name => name === 'secret' ? input : null}};
@@ -70,30 +91,9 @@ test('failed and interrupted runs remain visibly distinct from success', () => {
   assert(!workflowState('malicious success text').includes('success'));
 });
 
-test('workflow blocks invalid-origin forms and explains safe limits', async () => {
-  const vite = await createServer({configFile:false, optimizeDeps:{noDiscovery:true,include:[]}, server:{middlewareMode:true, ws:false}, appType:'custom'});
-  try {
-    const {ManualWorkflow} = await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
-    const insecure = renderToStaticMarkup(React.createElement(ManualWorkflow, {secure:false}));
-    assert.match(insecure, /页面来源不可用/);
-    assert(!insecure.includes('64 MiB'));
-    assert(!insecure.includes('4096'));
-    assert.match(insecure, /客户端加密/);
-    assert.match(insecure, /空间不足中止/);
-    assert.match(insecure, /不是硬磁盘配额/);
-    assert.match(insecure, /原子/);
-    assert(!insecure.includes('留下本次创建的部分目录'));
-    assert(!insecure.includes('<form'));
-    assert(!insecure.includes('type="password"'));
-    const secure = renderToStaticMarkup(React.createElement(ManualWorkflow, {secure:true}));
-    assert(secure.includes('<form'));
-    assert.match(secure, /任务主机/);
-    assert.match(secure, /来源共享/);
-    assert.match(secure, /<select\b[^>]*aria-label="来源共享"/);
-    assert.match(secure, /<select\b[^>]*aria-label="任务认证类型"/);
-  } finally {
-    await vite.close();
-  }
+test('alternate workflow delegates to production workspace without old credential forms',async()=>{
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{const {ManualWorkflow}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');const html=renderToStaticMarkup(React.createElement(ManualWorkflow,{secure:false}));assert.match(html,/页面来源不可用/);assert.match(html,/主导航/);assert(!html.includes('专用 Token'));assert(!html.includes('type="password"'));}finally{await vite.close();}
 });
 
 test('task summary uses actual run state and stable detail while hiding arbitrary errors', async () => {
@@ -118,16 +118,7 @@ test('task summary uses actual run state and stable detail while hiding arbitrar
   }
 });
 
-test('task editor loads saved non-secret configuration and requires an available source share',async()=>{
-  const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
-  try{
-    const {TaskEditor}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');
-    assert.equal(typeof TaskEditor,'function');
-    const task={id:'saved-task',name:'Saved name',shareId:'old-share',source:'old/folder',connection:{host:'backup.example.com',port:8007,datastore:'example',namespace:'nested',authMethod:'password',username:'operator@pbs',fingerprint:''}};
-    const html=renderToStaticMarkup(React.createElement(TaskEditor,{task,shares:[{id:'old-share',label:'Available share',readable:true}]}));
-    for(const value of ['Saved name','old/folder','backup.example.com','operator@pbs','编辑备份任务','保存修改','取消编辑'])assert(html.includes(value));
-    assert(!html.includes('type="password"'));assert(!html.includes('name="secret"'));assert(!html.includes('任务令牌标识'));
-    const unavailable=renderToStaticMarkup(React.createElement(TaskEditor,{task,shares:[]}));
-    assert(!unavailable.includes('value="old-share"'));assert.match(unavailable,/选择已授权可读共享/);
-  }finally{await vite.close();}
+test('alternate task editor delegates typed source settings and preserves saved fixed-identity source',async()=>{
+ const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false},appType:'custom'});
+ try{const {TaskEditor}=await vite.ssrLoadModule('/src/proxmox-backup-workflow.jsx');const html=renderToStaticMarkup(React.createElement(TaskEditor,{task:{id:'saved',type:'backup',name:'Saved',config:{shareId:'old',source:'old/folder'},executionUid:1001},shares:[]}));assert(html.includes('Saved'));assert(html.includes('old/folder'));assert(html.includes('value="old"'));assert(!html.includes('name="secret"'));assert(!html.includes('name="host"'));}finally{await vite.close();}
 });

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,chmod,lstat,symlink,readdir,realpath,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createRunHistory} from './proxmox-backup-history.mjs';
+import {createRunHistory,validateRun} from './proxmox-backup-history.mjs';
 
 const taskA='11111111-1111-4111-8111-111111111111';
 const taskB='22222222-2222-4222-8222-222222222222';
@@ -195,4 +195,27 @@ test('a FIFO history fails closed promptly rather than blocking while opening st
   let timer;const result=await Promise.race([reading,new Promise(resolve=>{timer=setTimeout(()=>resolve('blocked'),150);})]);clearTimeout(timer);
   if(result==='blocked'){const writer=await fs.open(file,constants.O_WRONLY|constants.O_NONBLOCK);await writer.close();await reading;}
   assert.equal(result,'storage_unavailable');
+});
+
+test('restore history keeps the source backup group when owned by a restore task',async t=>{
+  const {stateDir}=await fixture(t),history=createRunHistory({stateDir});
+  const restored=record(1,{taskId:taskB,kind:'restore',snapshot:`host/gui-${taskA}/2026-12-06T01:00:00Z`,archive:'data.pxar',destination:'new'});
+  await history.upsert(restored);
+  assert.equal((await createRunHistory({stateDir}).list(taskB))[0].snapshot,restored.snapshot);
+});
+
+test('queued history sorts by real request time and preserves a null start on reload',async t=>{
+  const {stateDir}=await fixture(t),history=createRunHistory({stateDir});
+  await history.upsert(record());
+  const queued=record(2,{state:'queued',requestedAt:'2026-12-07T01:00:00Z',startedAt:null,finishedAt:null,requestSeq:1,deadlineAt:'2026-12-07T01:30:00Z',recordOrigin:'native'});
+  await history.upsert(queued);
+  const rows=await createRunHistory({stateDir}).list(taskA);
+  assert.deepEqual(rows.map(row=>row.id),[id(2),id(1)]);
+  assert.equal(rows[0].startedAt,null);assert.equal(rows[0].state,'queued');
+});
+
+
+test('the v1 history bridge does not permit a native v2 system trigger',()=>{
+  assert.equal(validateRun(record(1,{trigger:'system'})).trigger,'system');
+  assert.throws(()=>validateRun(record(1,{trigger:'system',requestSeq:1,recordOrigin:'native',requestedAt:'2026-12-06T01:00:00Z',deadlineAt:'2026-12-06T01:30:00Z'})),invalid);
 });
