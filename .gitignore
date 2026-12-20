@@ -4,3 +4,15 @@ dist-fnos/
 bin/
 .superpowers/
 .worktrees/
+
+# Local configuration, private signing material and runtime databases
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite-*
+*.db
+*.db-journal

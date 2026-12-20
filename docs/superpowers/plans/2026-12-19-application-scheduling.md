@@ -328,7 +328,7 @@ API 输入明确为：`POST /tasks` 的 body `{name,type,targetId,config,executi
 - [node-cron 4.6.0 包元数据](https://github.com/node-cron/node-cron/blob/v4.6.0/package.json)确认精确版本、Node >=20、ISC，以及仅根导出和打包 dist；本项目最低 Node 22.13 不因此降低。
 - [4.6.0 inline task](https://github.com/node-cron/node-cron/blob/v4.6.0/src/tasks/inline-scheduled-task.ts)核对了 timeMatcher 及公开预览起点的差异；[TimeMatcher](https://github.com/node-cron/node-cron/blob/v4.6.0/src/time/time-matcher.ts)核对任意日期的下一匹配；计划要求对真实 npm 包补契约测试，不把源码检查当成最低运行时已验收。
 - [node-cron 变更记录](https://github.com/node-cron/node-cron/blob/v4.6.0/CHANGELOG.md)与[框架 runner](https://github.com/node-cron/node-cron/blob/v4.6.0/src/scheduler/runner.ts)用于核对月底、迟到容忍与回调边界；应用仍负责持久化去重、预算和真实操作进程退出。
-- 运行环境与发布基线取自 `/Users/timandes/Documents/LLMKB/records/fnos-proxmox-backup-v010-release-20261211.md` 及仓库 CI；知识记录不作为生产操作授权。
+- 运行环境与发布基线取自本地知识库的 `records/fnos-proxmox-backup-v010-release-20261211.md` 及仓库 CI；知识记录不作为生产操作授权。
 
 ## 自检与执行交接
 
