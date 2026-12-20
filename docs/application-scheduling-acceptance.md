@@ -35,6 +35,10 @@
 
 新包在 Node 22.23.5 和 22.13.0 分别完成 DEFAULT 抽包验收：runtime、67/67 测试（无 SKIP）、真实调度/进程闭环，以及 HTTPS、HTTP、HTTP 跨卷三种浏览器均 PASS。77 个后端模块、原生源码及打包入口的摘要与提交工作树一致。没有补入生产模块、重新安装现用应用或连接真实 PBS。
 
+后续 [CI 检查](https://github.com/Timandes/fnos-proxmox-backup/actions/runs/50591837690) 的最低 Node 作业又暴露重启清理测试的时序假设：目录已空，但最后目录同步及 Run 清理占用尚未释放，立即复用测试 Run ID 被正确拒绝。受控 `fsync` 门闩可稳定复现。测试现在先断言清理未完必须拒绝启动，再有界等待同一 Run 可重新启动；只重试精确的 `Run cleanup is pending`，其他错误立即失败。相关恢复测试同步调整，双 Node 的进程回归各 32/32 PASS，补充复审无 Critical、Important 或 Minor。本轮仅修订测试及记录，生产包仍为上述 `5b6ba4c6…` 构建。
+
+修订测试后的最低 Node 完整源码回归为 479 PASS、6 条件 SKIP、0 FAIL（本轮未设置真实 fnOS ACL 测试目录）；双 Node 的实际包 runtime、67/67 测试及调度闭环再次 PASS。此次使用 `PB_PACKAGE_ONLY=1`，未重复浏览器部分；同一生产包的双 Node 三种浏览器结果见上一轮完整验收。
+
 ## 2026-12-20 真机安装、迁移与真实 PBS 验收
 
 当前安装为手动版 **0.2.2**，生产修复提交 `fa3a3e9`，分支 `feature/application-scheduling-implementation`。0.2.0 真机验收暴露两处恢复问题，因此依次正常更新到 0.2.1、0.2.2；没有推送、合并、签名或发布。本节是最新真机结果，下方旧整分支记录仅代表当时的源码/合成包验收。
