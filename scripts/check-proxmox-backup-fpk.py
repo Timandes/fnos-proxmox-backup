@@ -18,6 +18,8 @@ parser.add_argument("--signed", action="store_true")
 parser.add_argument("--extract-app", metavar="NEW_DIRECTORY")
 parser.add_argument("--extract-package", metavar="NEW_DIRECTORY")
 args = parser.parse_args()
+source_version = json.loads((Path(__file__).resolve().parent.parent / "package.json").read_text())["version"]
+assert re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", source_version), "invalid source version"
 
 def normalized(name):
     assert isinstance(name, str) and name and "\\" not in name
@@ -73,7 +75,7 @@ def read(archive, name):
 with tarfile.open(args.package, "r:*") as package:
     validate(package)
     manifest = dict(tuple(part.strip() for part in line.split("=", 1)) for line in read(package, "manifest").decode().splitlines() if "=" in line)
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == source_version, "FPK and source versions must match"
     assert manifest["appname"] == "proxmox-backup"
     assert manifest["display_name"] == "Proxmox Backup"
     assert manifest["platform"] == "x86"

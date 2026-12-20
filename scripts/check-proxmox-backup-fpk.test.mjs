@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const checker=fileURLToPath(new URL('./check-proxmox-backup-fpk.py',import.meta.url));
+const sourceVersion=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version;
 const fixtureBuilder=String.raw`
 import io,json,sys,tarfile
 from pathlib import Path
@@ -33,7 +34,7 @@ app.append(regular('server/node_modules/node-cron/package.json',json.dumps({'nam
 if option.get('missing')!='cron-license':app.append(regular('server/licenses/node-cron-ISC.txt','ISC License\nCopyright (c) 2016 Lucas Merencia\nPermission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.\nTHE SOFTWARE IS PROVIDED'))
 if option.get('bad_app'):
  name,kind=option['bad_app'];app.append((name,b'unsafe',0o777,{'file':tarfile.REGTYPE,'symlink':tarfile.SYMTYPE,'hardlink':tarfile.LNKTYPE,'fifo':tarfile.FIFOTYPE}[kind],'../../outside'))
-manifest='appname=proxmox-backup\nversion=0.1.0\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
+manifest='appname=proxmox-backup\nversion='+option['version']+'\ndisplay_name=Proxmox Backup\nplatform=x86\ninstall_dep_apps=nodejs_v22:cn.timandes.fnos.pbs-cli\nos_min_version=1.2.0401\ndesktop_applaunchname=proxmox-backup.main\n'
 resource={'api-scope':['trim.file.sharedAccess','trim.file.userAcl']}
 if option.get('declared_share'):resource['data-share']={'shares':[{'name':'proxmox-backup/test-data'}]}
 outer=[regular('manifest',manifest),regular('config/privilege','{"defaults":{"run-as":"package"}}'),regular('config/resource',json.dumps(resource)),regular('cmd/main','#!/bin/sh\n',0o700),regular('ICON.PNG',b'\x89PNG\r\n\x1a\n'),regular('ICON_256.PNG',b'\x89PNG\r\n\x1a\n'),regular('app.tgz',pack(app))]
@@ -45,7 +46,7 @@ out.write_bytes(pack(outer))
 `;
 async function fixture(t,options={}){
   const root=await mkdtemp(join(tmpdir(),'pb-fpk-check-'));t.after(()=>rm(root,{recursive:true,force:true}));
-  const fpk=join(root,'synthetic.fpk');execFileSync('python3',['-c',fixtureBuilder,fpk,JSON.stringify(options)]);
+  const fpk=join(root,'synthetic.fpk');execFileSync('python3',['-c',fixtureBuilder,fpk,JSON.stringify({version:sourceVersion,...options})]);
   return {root,fpk};
 }
 const check=(fpk,...args)=>spawnSync('python3',[checker,fpk,...args],{encoding:'utf8'});
@@ -115,4 +116,13 @@ test('fpk_contains_linux_pb_run_and_node_cron_isc',async t=>{
  for(const options of [{missing:'pb-run'},{bad_elf:true},{bad_mode:true},{missing:'cron-license'},{cron_version:'4.5.0'},{cron_license:'MIT'}]){
   const {fpk}=await fixture(t,options);assert.notEqual(check(fpk).status,0,JSON.stringify(options));
  }
+});
+
+
+test('rejects a package whose version differs from the source version',async t=>{
+  for(const version of [sourceVersion==='0.1.0'?'0.2.0':'0.1.0','invalid-version']){
+    assert.notEqual(version,sourceVersion);
+    const {fpk}=await fixture(t,{version});
+    assert.notEqual(check(fpk).status,0,version);
+  }
 });
